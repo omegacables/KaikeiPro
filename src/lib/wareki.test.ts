@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { toWareki, formatYen } from "./wareki";
+import { toWareki, formatYen, yenParts } from "./wareki";
 
 describe("toWareki", () => {
   it("令和に直す", () => {
@@ -46,5 +46,21 @@ describe("formatYen", () => {
   it("円未満は四捨五入する", () => {
     expect(formatYen(1000.5)).toBe("1,001");
     expect(formatYen(-0.4)).toBe("0");
+  });
+});
+
+describe("yenParts（符号を付けない金額）", () => {
+  it("正の金額はそのまま、逆向きではない", () => {
+    expect(yenParts(110000)).toEqual({ text: "110,000", negative: false });
+    expect(yenParts(0)).toEqual({ text: "0", negative: false });
+  });
+
+  it("マイナスは記号を付けずに正の数で返し、逆向きだと知らせる", () => {
+    expect(yenParts(-110000)).toEqual({ text: "110,000", negative: true });
+  });
+
+  it("丸めて0になるものは逆向きとしない", () => {
+    expect(yenParts(-0.4)).toEqual({ text: "0", negative: false });
+    expect(yenParts(-1000.5)).toEqual({ text: "1,000", negative: true });
   });
 });

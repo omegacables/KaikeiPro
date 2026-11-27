@@ -19,6 +19,7 @@ import { useData } from "@/lib/use-data";
 import { getClientSummaries, createClient } from "@/actions/clients";
 import { getInitials } from "@/lib/utils";
 import { settlementMonth, startMonthFromSettlement } from "@/lib/fiscal";
+import { IconButton } from "@/components/ui/icon-button";
 
 const statusConfig = {
   good: { variant: "success" as const, label: "順調" },
@@ -128,7 +129,7 @@ function ClientsPageContent() {
         <Card className="mb-6 p-6 border-primary/30">
           <div className="flex flex-wrap items-center justify-between mb-4 gap-2">
             <h3 className="text-lg font-bold text-foreground">新規顧問先登録</h3>
-            <button
+            <IconButton unstyled label="閉じる"
               onClick={() => {
                 setShowNewForm(false);
                 router.replace("/clients");
@@ -136,7 +137,7 @@ function ClientsPageContent() {
               className="p-1 rounded-lg hover:bg-muted/30 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
               <X className="size-5" />
-            </button>
+            </IconButton>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>

@@ -610,6 +610,8 @@ export async function journalizeLoanEntry(entryId: string): Promise<string> {
       account_id: l.accountId,
       debit_amount: l.debit,
       credit_amount: l.credit,
+      tax_category: l.taxCategory ?? null,
+      tax_rate: l.taxCategory ? 0 : null,
       sort_order: i,
     }))
   );

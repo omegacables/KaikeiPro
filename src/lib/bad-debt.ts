@@ -31,6 +31,24 @@ export const STATUTORY_RATES: IndustryRate[] = [
   { key: "other", label: "その他の事業", perMille: 6 },
 ];
 
+/**
+ * 会社の業種（顧問先の設定。src/lib/entertainment.ts の業種コード）から、法定繰入率の区分を選ぶ。
+ * 卸売業・小売業には飲食店業・料理店業も入る（租税特別措置法施行令33条の7）。
+ * 金融業・割賦販売業は業種の設定に無いので、当てはまるときは画面で選び直してもらう。
+ */
+export function statutoryRateKeyForIndustry(industry: string | null | undefined): string {
+  switch (industry) {
+    case "wholesale":
+    case "retail":
+    case "restaurant":
+      return "wholesale_retail";
+    case "manufacturing":
+      return "manufacturing";
+    default:
+      return "other";
+  }
+}
+
 export type AllowanceInput = {
   /** 期末の一括評価金銭債権の合計（売掛金・受取手形・貸付金・未収入金など） */
   receivables: number;

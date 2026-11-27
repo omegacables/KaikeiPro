@@ -4,6 +4,8 @@ import { getGeminiModel, callGemini } from "@/lib/gemini";
 import { createServerSupabaseClient, createAdminSupabaseClient } from "@/lib/supabase";
 import { resolveClientIdForRecord } from "@/lib/authz";
 import { downloadReceiptImage } from "./receipt-storage";
+import { resolvePrintedDate } from "@/lib/printed-date";
+import { toJstDate } from "@/lib/fiscal";
 import { generateJournalSuggestion } from "./ai-journal";
 import { DOCUMENT_TYPES, type OcrResult } from "@/types/index";
 
@@ -38,7 +40,9 @@ async function fetchExchangeRate(
  */
 export async function processReceiptOcr(
   receiptId: string,
-  memo?: string | null
+  memo?: string | null,
+  /** noJournal: 読み取りだけして仕訳は作らない（名刺・見積書など、取引の書類ではないと分かっているとき） */
+  opts: { noJournal?: boolean } = {}
 ): Promise<OcrResult> {
   console.log(`[ocr] processReceiptOcr開始: ${receiptId}`);
   // 所有権チェック（IDOR対策）: 呼び出し者がこの領収書にアクセスできることを確認。
@@ -66,7 +70,7 @@ export async function processReceiptOcr(
       .lt("uploaded_at", receipt.uploaded_at)
       .order("uploaded_at", { ascending: true })
       .limit(1);
-    if (first && first.length > 0) return processReceiptOcr(first[0].id as string, memo);
+    if (first && first.length > 0) return processReceiptOcr(first[0].id as string, memo, opts);
   }
 
   // 自社名（発行/受領の判定に使用）。顧問先の設定で会社情報をAIに渡さないときは添えない
@@ -120,7 +124,7 @@ export async function processReceiptOcr(
       {
         text: `${isPdf ? "このPDF" : "この画像"}に含まれる領収書・書類を全て読み取り、以下のJSON形式で返してください。値が不明な場合はnullにしてください。JSONのみ返し、説明文は不要です。
 
-{"receipts":[{"box":[上,左,下,右],"date":"YYYY-MM-DD","vendor_name":"店名・発行者","amount_total":合計金額数値,"amount_tax_excluded":税抜金額数値,"tax_amount":税額数値,"tax_rate":税率小数,"currency":"JPY等","items":["品目"],"invoice_number":"適格請求書発行事業者の登録番号 T+13桁のみ。無ければnull","document_number":"請求書番号・領収書No等の一般書類番号（登録番号以外）。無ければnull","document_type":"qualified_invoice|category_invoice|receipt|statement|delivery_note|purchase_order|goods_receipt|estimate|contract|other","payment_method":"cash|card|e_money|bank_transfer|null","direction":"issued|received","guest_count":人数数値またはnull,"withholding_tax":源泉徴収税額数値またはnull,"sales_report":true|false,"sales_breakdown":{"cash":数値,"card":数値,"e_money":数値,"other":数値,"rate10":数値,"rate8":数値}またはnull,"legibility":"clear|partly_unclear|unreadable","unclear_fields":["読み取りにくかった項目"],"confidence":0.0-1.0}]}
+{"receipts":[{"box":[上,左,下,右],"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02、R8.3.2）","vendor_name":"店名・発行者","amount_total":合計金額数値,"amount_tax_excluded":税抜金額数値,"tax_amount":税額数値,"tax_rate":税率小数,"currency":"JPY等","items":["品目"],"invoice_number":"適格請求書発行事業者の登録番号 T+13桁のみ。無ければnull","document_number":"請求書番号・領収書No等の一般書類番号（登録番号以外）。無ければnull","document_type":"qualified_invoice|category_invoice|receipt|statement|delivery_note|purchase_order|goods_receipt|estimate|contract|other","payment_method":"cash|card|e_money|bank_transfer|null","direction":"issued|received","guest_count":人数数値またはnull,"withholding_tax":源泉徴収税額数値またはnull,"payment_due_date":"YYYY-MM-DD またはnull","sales_report":true|false,"sales_breakdown":{"cash":数値,"card":数値,"e_money":数値,"other":数値,"rate10":数値,"rate8":数値}またはnull,"legibility":"clear|partly_unclear|unreadable","unclear_fields":["読み取りにくかった項目"],"confidence":0.0-1.0}]}
 
 document_typeの判定基準:
 - qualified_invoice: T+13桁の登録番号がある請求書
@@ -150,6 +154,7 @@ payment_method: cash=現金/釣銭あり、card=クレジット/デビット、e
 追加の項目:
 - guest_count: 飲食店のレシートに「人数」「客数」「お客様○名」などの印字があればその数。無ければ null（推測しない）
 - withholding_tax: 請求書・支払調書に「源泉徴収税額」「源泉所得税」の記載があればその額。無ければ null
+- payment_due_date: 請求書に「お支払期限」「お振込期限」「支払期日」などの記載があればその日付。無ければ null（推測しない）
 - sales_report: レジ締め・Zレポート・売上日報・精算レポートなど、自社の売上を集計した書類なら true（このとき direction は issued）。それ以外は false
 - sales_breakdown: sales_report が true のとき、税込の売上を入金の方法ごと（cash=現金、card=クレジット、e_money=電子マネー・QR、other=売掛・その他）と、税率ごと（rate10=10%、rate8=軽減8%）に。読めない欄は 0。sales_report が false なら null
 - legibility: 文字がはっきり読めるなら clear、一部がぼやけ・かすれ・影・写りきっていない箇所があるなら partly_unclear、日付や金額が読めないなら unreadable
@@ -240,7 +245,8 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
           : rawDocumentType;
 
       const ocrResult: OcrResult = {
-        date: (parsed.date as string) || undefined,
+        // 年が2桁・和暦の日付を AI が取り違えないよう、印字どおりの文字から年を決める
+        date: resolvePrintedDate(parsed.date, parsed.date_text, toJstDate(receipt.uploaded_at) || toJstDate(new Date().toISOString())) ?? undefined,
         vendor_name: (parsed.vendor_name as string) || undefined,
         payment_method: detectedPayment,
         amount_total: amountJpy ?? originalAmount,
@@ -271,6 +277,10 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         box: parseBox(parsed.box),
         guest_count: positiveInt(parsed.guest_count),
         withholding_tax: positiveNumber(parsed.withholding_tax),
+        payment_due_date:
+          typeof parsed.payment_due_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.payment_due_date)
+            ? parsed.payment_due_date
+            : undefined,
         sales_report: parsed.sales_report === true ? true : undefined,
         sales_breakdown: parsed.sales_report === true ? parseSalesBreakdown(parsed.sales_breakdown) : undefined,
         legibility: ["clear", "partly_unclear", "unreadable"].includes(parsed.legibility as string)
@@ -385,6 +395,7 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
       // 合計で1本の仕訳を作ると二重計上になる）、見積書・契約書（お金が動いていない）。
       // これらは AIの取込箱の要確認ボックスで聞くか、明細の取込で仕訳にする
       const skipJournal =
+        opts.noJournal ||
         ocrResult.legibility === "unreadable" ||
         documentType === "statement" ||
         documentType === "estimate" ||

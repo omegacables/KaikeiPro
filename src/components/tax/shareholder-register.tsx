@@ -5,12 +5,14 @@
  * 株主グループ: 判定基準となる株主（本人）とその同族関係者（親族・支配する会社など）に同じ番号を付ける。
  */
 
+import { AmountInput } from "@/components/ui/amount-input";
 import { useEffect, useState } from "react";
 import { Loader2, Plus, Trash2, Users } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { getShareholderRegister, saveShareholderRegister, type ShareholderRegister, type ShareholderRow } from "@/actions/shareholders";
+import { IconButton } from "@/components/ui/icon-button";
 
 const KIND_LABEL: Record<1 | 3 | 4, string> = { 1: "同族会社", 3: "非同族会社", 4: "特定同族会社" };
 const field = "w-full px-2 py-1 rounded-md border border-border bg-card text-foreground text-sm";
@@ -18,9 +20,11 @@ const field = "w-full px-2 py-1 rounded-md border border-border bg-card text-for
 type Draft = { issued: string; treasury: string; rows: (Omit<ShareholderRow, "shares" | "groupNo"> & { shares: string; groupNo: string })[] };
 
 const toDraft = (r: ShareholderRegister): Draft => ({
-  issued: r.issuedShares === null ? "" : String(r.issuedShares),
-  treasury: r.treasuryShares === null ? "" : String(r.treasuryShares),
-  rows: r.shareholders.map((s) => ({ ...s, shares: String(s.shares), groupNo: String(s.groupNo) })),
+  // 0（未入力）は空にして「0」を薄く見せる（初めから「0」が入っていると、打った数字が後ろに付いて「05」になる）
+  issued: r.issuedShares ? String(r.issuedShares) : "",
+  treasury: r.treasuryShares ? String(r.treasuryShares) : "",
+  // 株式数が 0（未入力）のときは空にしておく。「0」が入っていると、数字を打ったとき「05」のように後ろに付いてしまう
+  rows: r.shareholders.map((s) => ({ ...s, shares: s.shares ? String(s.shares) : "", groupNo: String(s.groupNo) })),
 });
 const int = (v: string) => Number(v.normalize("NFKC").replace(/[,\s]/g, ""));
 
@@ -49,6 +53,12 @@ export function ShareholderRegisterCard({ clientId, canWrite, onSaved }: { clien
     setDraft({ ...draft, rows: draft.rows.map((r, k) => (k === i ? { ...r, ...patch } : r)) });
 
   const save = async () => {
+    // 名前があるのに株式数が空の株主は、0株として保存されて同族会社の判定がずれる。保存の前に知らせる
+    const missing = draft.rows.filter((r) => r.name.trim() && !(int(r.shares || "0") > 0)).map((r) => r.name.trim());
+    if (missing.length > 0) {
+      setError(`株式数が入っていない株主がいます（${missing.join("・")}）。持っている株の数を入れてください。`);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -85,11 +95,11 @@ export function ShareholderRegisterCard({ clientId, canWrite, onSaved }: { clien
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <label className="text-xs font-bold text-muted-foreground">
               期末現在の発行済株式の総数
-              <input className={cn(field, "mt-1 text-right")} inputMode="numeric" value={draft.issued} disabled={disabled} onChange={(e) => setDraft({ ...draft, issued: e.target.value })} />
+              <AmountInput className={cn(field, "mt-1 text-right")} placeholder="0" value={draft.issued} disabled={disabled} onChange={(v) => setDraft({ ...draft, issued: v })} />
             </label>
             <label className="text-xs font-bold text-muted-foreground">
               うち自己株式
-              <input className={cn(field, "mt-1 text-right")} inputMode="numeric" value={draft.treasury} disabled={disabled} onChange={(e) => setDraft({ ...draft, treasury: e.target.value })} />
+              <AmountInput className={cn(field, "mt-1 text-right")} placeholder="0" value={draft.treasury} disabled={disabled} onChange={(v) => setDraft({ ...draft, treasury: v })} />
             </label>
           </div>
           <div className="overflow-x-auto">
@@ -113,12 +123,12 @@ export function ShareholderRegisterCard({ clientId, canWrite, onSaved }: { clien
                     <td className="px-1 py-1"><input className={field} list="relationship-options" placeholder="本人" value={r.relationship ?? ""} disabled={disabled} onChange={(e) => setRow(i, { relationship: e.target.value })} aria-label="判定基準となる株主との続柄" /></td>
                     <td className="px-1 py-1"><input className={field} value={r.address ?? ""} disabled={disabled} onChange={(e) => setRow(i, { address: e.target.value })} aria-label="住所又は所在地" /></td>
                     <td className="px-1 py-1 text-center"><input type="checkbox" checked={r.isCorporation} disabled={disabled} onChange={(e) => setRow(i, { isCorporation: e.target.checked })} aria-label="法人株主" /></td>
-                    <td className="px-1 py-1"><input className={cn(field, "text-right")} inputMode="numeric" value={r.shares} disabled={disabled} onChange={(e) => setRow(i, { shares: e.target.value })} aria-label="株式数" /></td>
+                    <td className="px-1 py-1"><AmountInput className={cn(field, "text-right")} placeholder="0" value={r.shares} disabled={disabled} onChange={(v) => setRow(i, { shares: v })} /></td>
                     <td className="px-1 py-1">
                       {canWrite && (
-                        <button className="text-muted-foreground hover:text-destructive" onClick={() => setDraft({ ...draft, rows: draft.rows.filter((_, k) => k !== i) })} aria-label="行を削除">
+                        <IconButton unstyled label="行を削除する" className="text-muted-foreground hover:text-destructive" onClick={() => setDraft({ ...draft, rows: draft.rows.filter((_, k) => k !== i) })}>
                           <Trash2 className="size-4" />
-                        </button>
+                        </IconButton>
                       )}
                     </td>
                   </tr>

@@ -12,14 +12,25 @@ import {
   type BsGroup,
 } from "@/actions/settlement-report";
 
+// 印刷では決算書（#report-root）だけを、A4 の1枚目から並べる。
+// 画面の枠（メニュー・見出し）を visibility で隠すだけだと場所が残り、1枚目が白紙になる。
+// 決算書の外側は display で消し、決算書を包む箱は高さ・スクロールの制限を外して普通に流す
 const PRINT_CSS = `
 @media print {
-  body * { visibility: hidden !important; }
-  #report-root, #report-root * { visibility: visible !important; }
-  #report-root { position: absolute; left: 0; top: 0; width: 100%; }
+  html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+  body *:not(:has(#report-root)):not(#report-root):not(#report-root *) { display: none !important; }
+  body *:has(#report-root) {
+    display: block !important; position: static !important; height: auto !important; min-height: 0 !important;
+    overflow: visible !important; padding: 0 !important; margin: 0 !important; max-width: none !important; width: auto !important;
+  }
   .no-print { display: none !important; }
-  .sheet { page-break-after: always; box-shadow: none !important; border: none !important; margin: 0 auto !important; }
-  .sheet:last-child { page-break-after: auto; }
+  .sheet {
+    break-after: page; page-break-after: always; box-shadow: none !important; border: none !important;
+    border-radius: 0 !important; margin: 0 auto !important; padding: 0 !important; max-width: none !important;
+  }
+  .sheet:last-child { break-after: auto; page-break-after: auto; }
+  /* 表紙は A4 の印刷できる高さ（297mm − 上下の余白 28mm）に収める。はみ出すと最後の行だけ次の紙に出る */
+  .cover { min-height: 255mm !important; }
   @page { size: A4; margin: 14mm; }
 }
 `;
@@ -102,7 +113,9 @@ type BsRow =
 function groupToRows(g: BsGroup, depth: number): BsRow[] {
   const rows: BsRow[] = [{ kind: "group", label: g.title, indent: depth }];
   for (const sub of g.subgroups ?? []) rows.push(...groupToRows(sub, depth + 1));
-  for (const l of g.lines)
+  // 残高が0の科目（決算で振り替えた仮払消費税・仮受消費税など）は載せない。
+  // 区分の見出しと合計は0でも残す（決算書の形が崩れないように）
+  for (const l of g.lines.filter((x) => x.amount !== 0))
     rows.push({ kind: "item", label: l.name, amount: l.amount, indent: depth + 1 });
   rows.push({ kind: "subtotal", label: `${g.title}合計`, amount: g.total, indent: depth });
   return rows;
@@ -247,7 +260,8 @@ function buildPlRows(pl: SettlementReport["pl"]): PlRow[] {
   const section = (title: string, items: ReportLine[], total: number) => {
     if (items.length === 0) return;
     rows.push({ label: title });
-    for (const it of items) rows.push({ label: it.name, detail: it.amount, indent: 1 });
+    // 0円の科目（売却が無かった年の固定資産売却益など）は載せない。見出しと合計は残す
+    for (const it of items.filter((i) => i.amount !== 0)) rows.push({ label: it.name, detail: it.amount, indent: 1 });
     rows.push({ label: `${title}合計`, amount: total, indent: 1, rule: true });
   };
   const profit = (label: string, amount: number) =>
@@ -519,7 +533,7 @@ export default function SettlementReportPage({
         {/* ===== 1. 表紙 ===== */}
         <Sheet>
           <div
-            className="flex flex-col items-center text-center"
+            className="cover flex flex-col items-center text-center"
             style={{ minHeight: "980px" }}
           >
             <div className="mt-40">
@@ -627,7 +641,8 @@ export default function SettlementReportPage({
                 </tr>
               </thead>
               <tbody>
-                {pl.sga.map((l, i) => (
+                {/* 0円の科目は載せない（合計は下の行に出す） */}
+                {pl.sga.filter((l) => l.amount !== 0).map((l, i) => (
                   <tr key={i}>
                     <td className="px-4 py-0.5">{l.name}</td>
                     <td className="px-2 py-0.5 text-right tabular-nums border-l border-gray-300">

@@ -70,7 +70,7 @@ export function SubAccountInput({
   );
 }
 
-/** 税区分の選択欄。費用・収益の行（と、輸入の消費税を立てる仮払消費税の行）にだけ出す */
+/** 税区分の選択欄。費用・収益の行（と、輸入の消費税を立てる仮払消費税の行・固定資産の行）にだけ出す */
 export function TaxCategorySelect({
   accountType,
   accountName,
@@ -93,11 +93,12 @@ export function TaxCategorySelect({
       onChange={(e) => onChange(e.target.value)}
       className={cn(
         "w-full px-1.5 py-1 rounded-md border border-border bg-card text-foreground text-xs",
-        !value && "text-warning border-warning/40",
+        // 費用・収益の行は税区分が要る。資産の行（固定資産・仮払消費税）は買ったときだけ選ぶので、空でも注意を出さない
+        !value && (accountType === "revenue" || accountType === "expenses") && "text-warning border-warning/40",
         className
       )}
     >
-      <option value="">税区分（未設定）</option>
+      <option value="">{accountType === "assets" ? "税区分なし（買ったときだけ選ぶ）" : "税区分（未設定）"}</option>
       {options.map((c) => (
         <option key={c.code} value={c.code}>
           {c.name}

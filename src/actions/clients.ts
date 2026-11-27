@@ -6,6 +6,7 @@ import type { Database } from "@/types/database";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fiscalPeriodContaining, type FiscalPeriodRow } from "@/lib/fiscal";
 import { deferToBusinessDay } from "@/lib/japanese-holidays";
+import { normalizeClientProfile, type ClientProfileInput } from "@/lib/client-profile";
 
 type ClientRow = Database["public"]["Tables"]["clients"]["Row"];
 type ClientInsert = Database["public"]["Tables"]["clients"]["Insert"];
@@ -105,6 +106,41 @@ export async function updateClient(id: string, input: ClientUpdate) {
 
   if (error) throw new Error(error.message);
   return data as ClientRow;
+}
+
+/**
+ * 顧問先の基本情報（会社名・住所・電話・登録番号・資本金など）を保存する。
+ * 書き換えてよい項目だけに絞り、形をそろえてから保存する。
+ * 入力の誤りは例外にせず errors で返し、画面にそのまま出せるようにする。
+ */
+export async function updateClientProfile(
+  id: string,
+  input: ClientProfileInput,
+): Promise<{ ok: true; client: ClientRow } | { ok: false; errors: string[] }> {
+  await assertClientAccess(id);
+
+  const admin = createAdminSupabaseClient();
+  const { data: current, error: readError } = await admin
+    .from("clients")
+    .select("entity_type")
+    .eq("id", id)
+    .single();
+  if (readError) throw new Error(readError.message);
+
+  // 資本金は法人だけ。個人事業主の画面には欄を出さず、保存もしない
+  const { value, errors } = normalizeClientProfile(input, {
+    includeCapital: current.entity_type !== "individual",
+  });
+  if (errors.length > 0) return { ok: false, errors };
+
+  const { data, error } = await admin
+    .from("clients")
+    .update(value)
+    .eq("id", id)
+    .select()
+    .single();
+  if (error) throw new Error(error.message);
+  return { ok: true, client: data as ClientRow };
 }
 
 export async function deleteClient(id: string) {

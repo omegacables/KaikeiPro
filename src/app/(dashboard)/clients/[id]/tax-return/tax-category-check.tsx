@@ -5,6 +5,7 @@
  * はっきりした決まりと違う行・未設定の行・確認をすすめる行を出し、選んだ行の税区分をまとめて直す。
  */
 
+import { JournalLink } from "@/components/journal/journal-link";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ListChecks, Loader2 } from "lucide-react";
@@ -137,9 +138,9 @@ export function TaxCategoryCheck({
                   </td>
                   <td className="px-2 py-1 tabular-nums">{i.date}</td>
                   <td className="px-2 py-1">
-                    <Link href={`/clients/${clientId}/ledgers?tab=journal&entry=${i.entryId}&date=${i.date}`} className="hover:underline">
+                    <JournalLink clientId={clientId} entryId={i.entryId} date={i.date} className="hover:underline">
                       {i.description || "（摘要なし）"}
-                    </Link>
+                    </JournalLink>
                   </td>
                   <td className="px-2 py-1">{i.accountName}</td>
                   <td className="px-2 py-1 text-right font-mono">{Math.abs(i.amount).toLocaleString()}</td>

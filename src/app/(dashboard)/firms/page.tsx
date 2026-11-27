@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { useData } from "@/lib/use-data";
 import { getFirms, createFirm, getFirmMembers, deleteFirmMember } from "@/actions/firms";
 import { createFirmMemberAccount } from "@/actions/auth";
+import { IconButton } from "@/components/ui/icon-button";
 
 type FirmMember = {
   id: string;
@@ -326,12 +327,12 @@ export default function FirmsPage() {
                                 placeholder="6文字以上"
                                 className="flex-1 bg-card border border-border rounded-lg px-3 py-2 text-sm"
                               />
-                              <button
+                              <IconButton unstyled label={showPassword ? "パスワードを隠す" : "パスワードを表示"}
                                 onClick={() => setShowPassword(!showPassword)}
                                 className="p-2 text-muted-foreground hover:text-foreground cursor-pointer"
                               >
                                 {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                              </button>
+                              </IconButton>
                             </div>
                           </div>
                           <div>
@@ -384,10 +385,9 @@ export default function FirmsPage() {
                             <Badge variant={m.role === "admin" ? "default" : "muted"}>
                               {m.role === "admin" ? "管理者" : m.role === "viewer" ? "閲覧専用" : "スタッフ"}
                             </Badge>
-                            <button
+                            <IconButton unstyled label="アカウントを削除する"
                               onClick={() => handleDeleteMember(firm.id, m)}
                               disabled={deletingMemberId === m.id}
-                              title="アカウントを削除"
                               className="p-1.5 rounded hover:bg-muted text-muted-foreground hover:text-destructive transition-colors disabled:opacity-50"
                             >
                               {deletingMemberId === m.id ? (
@@ -395,7 +395,7 @@ export default function FirmsPage() {
                               ) : (
                                 <Trash2 className="size-4" />
                               )}
-                            </button>
+                            </IconButton>
                           </div>
                         ))}
                       </div>

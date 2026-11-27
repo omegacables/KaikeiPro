@@ -5,6 +5,7 @@ import { ChevronDown } from "lucide-react";
 import { useSegmentWheel, SegmentHighlight } from "./segment-wheel";
 import { DrumPicker, DrumFooterButton, type DrumColumn } from "./drum-picker";
 import { segmentNav, moveCaretToEdge } from "./segment-nav";
+import { IconButton } from "@/components/ui/icon-button";
 
 const MONTH_SEGMENTS = [[0, 4], [5, 7]] as const; // "YYYY/MM"
 
@@ -280,10 +281,9 @@ export const MonthInput = memo(function MonthInput({
       />
       <SegmentHighlight at={wheelHighlight} />
 
-      <button
+      <IconButton unstyled label="年・月を選ぶ"
         type="button"
         tabIndex={-1}
-        title="年・月を選ぶ"
         onMouseDown={(e) => {
           e.preventDefault();
           if (open) setOpen(false);
@@ -295,7 +295,7 @@ export const MonthInput = memo(function MonthInput({
         className="absolute right-0.5 p-0.5 rounded text-foreground/70 hover:text-foreground hover:bg-muted"
       >
         <ChevronDown className={"size-3.5 transition-transform " + (open ? "rotate-180" : "")} />
-      </button>
+      </IconButton>
 
       <DrumPicker
         anchorRef={wrapperRef}

@@ -20,6 +20,7 @@ import {
   type ExecutiveSummary,
   type MonthPoint,
 } from "@/actions/executive-summary";
+import { IconButton } from "@/components/ui/icon-button";
 
 function yen(n: number): string {
   return `¥${Math.abs(n).toLocaleString("ja-JP")}`;
@@ -203,20 +204,18 @@ export default function PortalCompanyPage() {
           </p>
         </div>
         <div className="flex gap-1">
-          <button
+          <IconButton unstyled label="更新する"
             onClick={() => refetch()}
             className="size-8 rounded-lg border border-border flex items-center justify-center text-muted-foreground active:text-foreground"
-            aria-label="更新"
           >
             <RefreshCw className="size-4" />
-          </button>
-          <button
+          </IconButton>
+          <IconButton unstyled label={hidden ? "金額を表示" : "金額を隠す"}
             onClick={() => setHidden((v) => !v)}
             className="size-8 rounded-lg border border-border flex items-center justify-center text-muted-foreground active:text-foreground"
-            aria-label={hidden ? "金額を表示" : "金額を隠す"}
           >
             {hidden ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-          </button>
+          </IconButton>
         </div>
       </div>
 

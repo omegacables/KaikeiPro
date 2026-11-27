@@ -5,6 +5,10 @@ import {
   sumSeries,
   subtractSeries,
   isEmptySeries,
+  formatTrendAmount,
+  formatTrendDiff,
+  formatTrendRatio,
+  latestActiveMonth,
   type TrendSeries,
 } from "@/lib/monthly-trend";
 
@@ -58,5 +62,54 @@ describe("系列の集計", () => {
   it("当期・前期とも動きが無いか", () => {
     expect(isEmptySeries(s(pad([]), pad([])))).toBe(true);
     expect(isEmptySeries(s(pad([]), pad([1])))).toBe(false);
+  });
+});
+
+describe("表記（マイナス記号・△を使わない）", () => {
+  it("金額は正の数。逆向きは言葉を添える", () => {
+    expect(formatTrendAmount(1234567)).toBe("1,234,567");
+    expect(formatTrendAmount(0)).toBe("-");
+    expect(formatTrendAmount(-5000)).toBe("控除 5,000");
+    expect(formatTrendAmount(-5000, "損失")).toBe("損失 5,000");
+    expect(formatTrendAmount(-0.4)).toBe("-");
+  });
+
+  it("差額は「増」「減」で向きを示す", () => {
+    expect(formatTrendDiff(-35780000)).toBe("減 35,780,000");
+    expect(formatTrendDiff(1200)).toBe("増 1,200");
+    expect(formatTrendDiff(0)).toBe("-");
+  });
+
+  it("割合。構成比の逆向きは言葉を添え、前期比の逆向きは意味がないので出さない", () => {
+    expect(formatTrendRatio(12.345, "composition")).toBe("12.3%");
+    expect(formatTrendRatio(null, "growth")).toBe("-");
+    expect(formatTrendRatio(-3.21, "composition")).toBe("控除 3.2%");
+    expect(formatTrendRatio(-3.21, "composition", "損失")).toBe("損失 3.2%");
+    expect(formatTrendRatio(-50, "growth")).toBe("-");
+    expect(formatTrendRatio(-0.01, "growth")).toBe("0.0%");
+  });
+
+  it("どの表記にもマイナス記号・△が出ない", () => {
+    for (const t of [formatTrendAmount(-1), formatTrendDiff(-1), formatTrendRatio(-1, "composition")]) {
+      expect(t).not.toMatch(/[-−△]\d/);
+    }
+  });
+});
+
+describe("数字が動いた最後の月", () => {
+  it("損益は発生額が0でない最後の月", () => {
+    expect(latestActiveMonth([s(pad([100, 0, 50]), pad([])), s(pad([0, 30]), pad([]))], "pl")).toBe(2);
+  });
+
+  it("残高は前の月から変わった最後の月（繰り越した残高だけの月は数えない）", () => {
+    const carried = [500, 500, 800, ...new Array(9).fill(800)];
+    expect(latestActiveMonth([s(carried, pad([]))], "bs")).toBe(2);
+    // 期首から動きがなくても残高があれば、期首の月は見せる
+    expect(latestActiveMonth([s(new Array(12).fill(300), pad([]))], "bs")).toBe(0);
+  });
+
+  it("何も動いていなければ null", () => {
+    expect(latestActiveMonth([s(pad([]), pad([]))], "pl")).toBeNull();
+    expect(latestActiveMonth([], "bs")).toBeNull();
   });
 });

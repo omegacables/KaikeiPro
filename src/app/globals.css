@@ -233,6 +233,22 @@ input[type="month"]::-webkit-calendar-picker-indicator:hover {
     width: 100% !important;
     max-width: 100% !important;
   }
+  /* 画面の枠は高さを画面に合わせて中だけスクロールさせているので、印刷では制限を外して全部を流す。
+     外さないと1枚目で切れる（試算表・財務諸表の「PDF出力」など） */
+  html,
+  body,
+  .h-screen {
+    height: auto !important;
+  }
+  .overflow-hidden,
+  .overflow-auto,
+  .overflow-y-auto,
+  .overflow-x-auto {
+    overflow: visible !important;
+  }
+  main > header.sticky {
+    display: none !important;
+  }
   table {
     page-break-inside: auto;
     border-collapse: collapse;
@@ -250,6 +266,12 @@ input[type="month"]::-webkit-calendar-picker-indicator:hover {
     font-size: 16pt;
     font-weight: bold;
     margin-bottom: 12pt;
+  }
+  /* 画面をそのまま印刷する表（試算表・財務諸表の「PDF出力」）は、画面用の薄い文字色のままだと紙で読みにくい。
+     この印の内側だけ文字を黒にそろえる（他の画面の印刷の色づかいは変えない） */
+  .print-ink,
+  .print-ink * {
+    color: #000 !important;
   }
 }
 

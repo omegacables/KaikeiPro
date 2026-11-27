@@ -13,7 +13,8 @@ import {
   currentFiscalStartYear,
   type FiscalPeriodRow,
 } from "@/lib/fiscal";
-import { calcAllowance, writeOffLines, STATUTORY_RATES, type AllowanceResult } from "@/lib/bad-debt";
+import { calcAllowance, writeOffLines, STATUTORY_RATES, statutoryRateKeyForIndustry, type AllowanceResult } from "@/lib/bad-debt";
+import { guessIndustry, isIndustryCode } from "@/lib/entertainment";
 import { taxCategoryInfo } from "@/lib/tax-category";
 import { getTrialBalance } from "@/actions/statements";
 import { getSubAccountSummary } from "@/actions/ledger-books";
@@ -64,6 +65,8 @@ export type BadDebtContext = {
   taxExempt: boolean;
   missingAccounts: string[];
   industries: typeof STATUTORY_RATES;
+  /** 会社の業種から選んだ法定繰入率の区分（画面の最初の選択） */
+  defaultIndustryKey: string;
 };
 
 /** 画面に出す前提（期間・債権の残高・引当金の残高など） */
@@ -71,7 +74,7 @@ export async function getBadDebtContext(clientId: string, periodKey?: string): P
   await assertClientAccess(clientId);
   const db = await createServerSupabaseClient();
   const [{ data: client }, { data: fyRows }] = await Promise.all([
-    db.from("clients").select("fiscal_year_start_month, consumption_tax_status").eq("id", clientId).single(),
+    db.from("clients").select("fiscal_year_start_month, consumption_tax_status, industry, business_type").eq("id", clientId).single(),
     db.from("fiscal_years").select("start_date, end_date").eq("client_id", clientId),
   ]);
   const sm = (client?.fiscal_year_start_month as number | null) ?? null;
@@ -128,6 +131,10 @@ export async function getBadDebtContext(clientId: string, periodKey?: string): P
     taxExempt: client?.consumption_tax_status === "exempt",
     missingAccounts,
     industries: STATUTORY_RATES,
+    // 業種が未設定なら、業種欄（自由入力）から推し量る（交際費の設定と同じ）
+    defaultIndustryKey: statutoryRateKeyForIndustry(
+      isIndustryCode(client?.industry) ? client?.industry : guessIndustry(client?.business_type as string | null)
+    ),
   };
 }
 
@@ -168,6 +175,8 @@ async function insertEntry(
       description,
       status: "confirmed",
       source: "manual",
+      // 仕訳帳で作った画面が分かるように（src/lib/journal-source.ts）
+      metadata: { origin: "bad_debt" },
       created_by: user.id,
     })
     .select("id")

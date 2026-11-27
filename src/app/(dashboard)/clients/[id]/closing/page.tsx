@@ -16,11 +16,16 @@ import {
   TrendingDown,
   Loader2,
   X,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
-import { createJournalEntry } from "@/actions/journals";
 import { getClient } from "@/actions/clients";
+import { getAccounts } from "@/actions/accounts";
+import { AccountLookup, type AccountOption } from "@/components/ui/account-lookup";
 import {
-  getActiveFiscalYear,
+  confirmClosingEntries,
+  createClosingAdjustment,
+  getClosingFiscalYears,
   getClosingEntries,
   updateFiscalYearStatus,
   type ClosingEntry,
@@ -34,6 +39,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { retentionYears, retentionEndDate } from "@/lib/retention";
 import { useData } from "@/lib/use-data";
 import { useAuth } from "@/components/providers/auth-provider";
+import { IconButton } from "@/components/ui/icon-button";
 
 type StepStatus = "completed" | "current" | "pending";
 
@@ -50,6 +56,7 @@ export default function ClosingPage() {
   const [showLockWarning, setShowLockWarning] = useState(false);
   const [showAddForm, setShowAddForm] = useState(false);
   const [savingEntry, setSavingEntry] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [locking, setLocking] = useState(false);
   const [newAdjustment, setNewAdjustment] = useState({
     description: "",
@@ -59,11 +66,34 @@ export default function ClosingPage() {
     type: "未払費用",
   });
 
-  // Fetch active fiscal year
-  const { data: fiscalYear, refetch: refetchFY } = useData(
-    useCallback(() => getActiveFiscalYear(clientId), [clientId]),
-    null
+  // 借方・貸方は科目の一覧から選ぶ（名前を打ち込ませると、科目として保存できない）
+  const { data: accountOptions } = useData<AccountOption[]>(
+    useCallback(
+      () =>
+        getAccounts(clientId).then((data) =>
+          (data ?? []).map((a) => {
+            const cat = a.account_categories as unknown as { type: string; name: string } | null;
+            return { id: a.id, code: a.code, name: a.name, categoryType: cat?.type ?? "", categoryName: cat?.name ?? "" } as AccountOption;
+          })
+        ),
+      [clientId]
+    ),
+    []
   );
+
+  // 会計年度の一覧と、開いている年度。最初は「期末が過ぎてまだ締めていない年度」（多くは前期）を開く。
+  // 締めた年度も前期・翌期で開ける（ロック解除のため）
+  const { data: yearList, refetch: refetchFY } = useData(
+    useCallback(() => getClosingFiscalYears(clientId), [clientId]),
+    { years: [], defaultId: null } as Awaited<ReturnType<typeof getClosingFiscalYears>>
+  );
+  const [selectedYearId, setSelectedYearId] = useState<string | null>(null);
+  const years = yearList.years;
+  const fiscalYear =
+    years.find((y) => y.id === (selectedYearId ?? yearList.defaultId)) ?? years[years.length - 1] ?? null;
+  const yearIndex = fiscalYear ? years.findIndex((y) => y.id === fiscalYear.id) : -1;
+  const prevYear = yearIndex > 0 ? years[yearIndex - 1] : null;
+  const nextYear = yearIndex >= 0 && yearIndex < years.length - 1 ? years[yearIndex + 1] : null;
 
   const isLocked = fiscalYear?.status === "locked";
 
@@ -133,20 +163,13 @@ export default function ClosingPage() {
     if (!newAdjustment.description || !newAdjustment.amount || !fiscalYear || !user?.id) return;
     setSavingEntry(true);
     try {
-      await createJournalEntry(
-        {
-          client_id: clientId,
-          entry_date: fiscalYear.end_date,
-          description: newAdjustment.description,
-          status: "draft",
-          source: "closing",
-          created_by: user.id,
-        },
-        [
-          { account_id: newAdjustment.debit_account || ("" as unknown as string), debit_amount: newAdjustment.amount, credit_amount: 0 },
-          { account_id: newAdjustment.credit_account || ("" as unknown as string), debit_amount: 0, credit_amount: newAdjustment.amount },
-        ]
-      );
+      await createClosingAdjustment(clientId, {
+        description: newAdjustment.description,
+        kind: newAdjustment.type,
+        debitAccountId: newAdjustment.debit_account,
+        creditAccountId: newAdjustment.credit_account,
+        amount: newAdjustment.amount,
+      }, fiscalYear.id);
       setShowAddForm(false);
       setNewAdjustment({ description: "", debit_account: "", credit_account: "", amount: 0, type: "未払費用" });
       refetchEntries();
@@ -154,6 +177,20 @@ export default function ClosingPage() {
       alert(e instanceof Error ? e.message : "仕訳の追加に失敗しました");
     } finally {
       setSavingEntry(false);
+    }
+  };
+
+  // 決算整理の仕訳を確認済にする（中身を確かめた印。年度締めの前に済ませる）
+  const handleConfirm = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    setConfirming(true);
+    try {
+      await confirmClosingEntries(clientId, ids, fiscalYear?.id);
+      refetchEntries();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "確認済にできませんでした");
+    } finally {
+      setConfirming(false);
     }
   };
 
@@ -173,6 +210,7 @@ export default function ClosingPage() {
 
   const handleUnlock = async () => {
     if (!fiscalYear) return;
+    if (!confirm(`${fiscalYear.start_date} 〜 ${fiscalYear.end_date} の年度のロックを解除します。仕訳の追加・修正・削除ができるようになります。よろしいですか？`)) return;
     setLocking(true);
     try {
       await updateFiscalYearStatus(fiscalYear.id, "open");
@@ -227,7 +265,21 @@ export default function ClosingPage() {
             決算整理仕訳・減価償却計算・年度締め処理
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/* 会計年度の切り替え（締めた年度も開ける） */}
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={!prevYear} onClick={() => prevYear && (setSelectedYearId(prevYear.id), setShowLockWarning(false), setShowAddForm(false))}>
+              <ChevronLeft className="size-4" />
+              前期
+            </Button>
+            <span className="text-sm font-mono">
+              {fiscalYear ? `${fiscalYear.start_date} 〜 ${fiscalYear.end_date}` : "—"}
+            </span>
+            <Button variant="outline" size="sm" disabled={!nextYear} onClick={() => nextYear && (setSelectedYearId(nextYear.id), setShowLockWarning(false), setShowAddForm(false))}>
+              翌期
+              <ChevronRight className="size-4" />
+            </Button>
+          </div>
           <div className="flex items-center gap-2">
             {isLocked ? (
               <Lock className="size-4 text-destructive" />
@@ -404,19 +456,37 @@ export default function ClosingPage() {
       <Card className="mb-6 overflow-hidden">
         <CardHeader className="flex flex-row items-center justify-between">
           <CardTitle>決算整理仕訳一覧</CardTitle>
+          <div className="flex flex-wrap items-center gap-2">
+          {!isLocked && adjustmentEntries.some((e) => e.status === "draft") && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={confirming}
+              onClick={() => {
+                const drafts = adjustmentEntries.filter((e) => e.status === "draft");
+                if (confirm(`下書きの決算整理仕訳${drafts.length}件を、中身を確かめたとして「確認済」にします。よろしいですか？`)) {
+                  handleConfirm(drafts.map((e) => e.id));
+                }
+              }}
+            >
+              {confirming ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle className="size-4" />}
+              すべて確認済にする
+            </Button>
+          )}
           <Button size="sm" onClick={() => setShowAddForm((v) => !v)} disabled={isLocked}>
             <Calculator className="size-4" />
             仕訳追加
           </Button>
+          </div>
         </CardHeader>
         <CardContent>
           {showAddForm && (
             <div className="mb-4 p-4 rounded-lg border border-primary/30 bg-primary/5">
               <div className="flex flex-wrap items-center justify-between mb-3 gap-2">
                 <h4 className="font-bold text-foreground">決算整理仕訳追加</h4>
-                <button onClick={() => setShowAddForm(false)} className="text-muted-foreground hover:text-foreground">
+                <IconButton unstyled label="閉じる" onClick={() => setShowAddForm(false)} className="text-muted-foreground hover:text-foreground">
                   <X className="size-4" />
-                </button>
+                </IconButton>
               </div>
               <div className="grid grid-cols-2 gap-4 mb-3">
                 <div>
@@ -446,22 +516,18 @@ export default function ClosingPage() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-foreground mb-1">借方科目</label>
-                  <input
-                    type="text"
+                  <AccountLookup
+                    accounts={accountOptions ?? []}
                     value={newAdjustment.debit_account}
-                    onChange={(e) => setNewAdjustment({ ...newAdjustment, debit_account: e.target.value })}
-                    placeholder="例: 水道光熱費"
-                    className="w-full bg-card border border-border rounded-lg px-3 py-2 text-sm"
+                    onChange={(v) => setNewAdjustment({ ...newAdjustment, debit_account: v })}
                   />
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-foreground mb-1">貸方科目</label>
-                  <input
-                    type="text"
+                  <AccountLookup
+                    accounts={accountOptions ?? []}
                     value={newAdjustment.credit_account}
-                    onChange={(e) => setNewAdjustment({ ...newAdjustment, credit_account: e.target.value })}
-                    placeholder="例: 未払費用"
-                    className="w-full bg-card border border-border rounded-lg px-3 py-2 text-sm"
+                    onChange={(v) => setNewAdjustment({ ...newAdjustment, credit_account: v })}
                   />
                 </div>
               </div>
@@ -476,7 +542,7 @@ export default function ClosingPage() {
               </div>
               <div className="flex gap-2 justify-end">
                 <Button variant="ghost" size="sm" onClick={() => setShowAddForm(false)}>キャンセル</Button>
-                <Button size="sm" onClick={handleAddAdjustment} disabled={savingEntry || !newAdjustment.description || !newAdjustment.amount}>
+                <Button size="sm" onClick={handleAddAdjustment} disabled={savingEntry || !newAdjustment.description || !newAdjustment.amount || !newAdjustment.debit_account || !newAdjustment.credit_account}>
                   {savingEntry && <Loader2 className="size-4 animate-spin" />}
                   追加
                 </Button>
@@ -536,13 +602,20 @@ export default function ClosingPage() {
                       {formatCurrency(entry.amount)}
                     </td>
                     <td className="px-4 py-3 text-center">
-                      <Badge
-                        variant={
-                          entry.status === "confirmed" ? "success" : "warning"
-                        }
-                      >
-                        {entry.status === "confirmed" ? "確認済" : "下書き"}
-                      </Badge>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Badge
+                          variant={
+                            entry.status === "confirmed" ? "success" : "warning"
+                          }
+                        >
+                          {entry.status === "confirmed" ? "確認済" : "下書き"}
+                        </Badge>
+                        {entry.status === "draft" && !isLocked && (
+                          <Button size="sm" variant="outline" disabled={confirming} onClick={() => handleConfirm([entry.id])}>
+                            確認済にする
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

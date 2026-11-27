@@ -3,7 +3,6 @@
 import { useState, useEffect } from "react";
 import {
   Building2,
-  Bell,
   User,
   LogOut,
   Save,
@@ -15,7 +14,6 @@ import {
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/components/providers/auth-provider";
-import { scopedGetItem, scopedSetItem } from "@/lib/scoped-storage";
 import { getClient, updateClient } from "@/actions/clients";
 import { changeFiscalStartMonth } from "@/actions/fiscal-month";
 import { settlementMonth, startMonthFromSettlement } from "@/lib/fiscal";
@@ -45,12 +43,6 @@ export default function PortalSettingsPage() {
   // 保存済みの期首月（決算月変更の検知・警告用）
   const [savedStartMonth, setSavedStartMonth] = useState(4);
 
-  const [notifications, setNotifications] = useState([
-    { key: "receipt_reminder", label: "領収書リマインダー", description: "月末に未提出の領収書をお知らせ", enabled: true },
-    { key: "question_notify", label: "質問の通知", description: "税理士からの質問を受信時に通知", enabled: true },
-    { key: "invoice_notify", label: "請求書の通知", description: "新しい請求書の発行を通知", enabled: false },
-  ]);
-
   // Load client data
   useEffect(() => {
     if (!user?.clientId) {
@@ -74,37 +66,6 @@ export default function PortalSettingsPage() {
       })
       .finally(() => setLoadingCompany(false));
   }, [user?.clientId]);
-
-  useEffect(() => {
-    if (!user?.id) return;
-    try {
-      const saved = scopedGetItem(user.id, "portal_notifications");
-      if (saved) {
-        const keys: Record<string, boolean> = JSON.parse(saved);
-        setNotifications((prev) =>
-          prev.map((n) => ({ ...n, enabled: keys[n.key] ?? n.enabled }))
-        );
-      }
-    } catch {
-      /* ignore */
-    }
-  }, [user?.id]);
-
-  const toggleNotification = (key: string) => {
-    const updated = notifications.map((n) =>
-      n.key === key ? { ...n, enabled: !n.enabled } : n
-    );
-    setNotifications(updated);
-    const keys: Record<string, boolean> = {};
-    updated.forEach((n) => {
-      keys[n.key] = n.enabled;
-    });
-    scopedSetItem(
-      user?.id ?? null,
-      "portal_notifications",
-      JSON.stringify(keys)
-    );
-  };
 
   const handleSaveCompany = async () => {
     if (!user?.clientId) return;
@@ -413,51 +374,7 @@ export default function PortalSettingsPage() {
           </div>
         </Card>
 
-        {/* ── Card 3: 通知設定 ── */}
-        <Card>
-          <CardHeader className="pb-0">
-            <div className="flex items-center gap-3">
-              <div className="size-10 rounded-full bg-primary/10 flex items-center justify-center">
-                <Bell className="size-5 text-primary" />
-              </div>
-              <CardTitle className="text-sm">通知設定</CardTitle>
-            </div>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-1">
-              {notifications.map((item) => (
-                <div
-                  key={item.key}
-                  className="flex items-center justify-between py-2.5"
-                >
-                  <div className="min-w-0 flex-1 pr-3">
-                    <span className="text-sm font-medium text-foreground block">
-                      {item.label}
-                    </span>
-                    <span className="text-xs text-muted-foreground block mt-0.5">
-                      {item.description}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={item.enabled}
-                    onClick={() => toggleNotification(item.key)}
-                    className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full transition-colors duration-300 ease-in-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 ${
-                      item.enabled ? "bg-primary" : "bg-muted/50"
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block size-5 rounded-full bg-white shadow-md ring-0 transition-transform duration-300 ease-in-out ${
-                        item.enabled ? "translate-x-6" : "translate-x-1"
-                      }`}
-                    />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
+        {/* 通知設定は出さない: 通知を送る仕組みがまだ無く、切り替えても何も起きないため */}
 
         {/* ── Card 4: ログアウト ── */}
         <div className="pt-2 pb-8">

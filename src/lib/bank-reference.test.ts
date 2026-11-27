@@ -1,0 +1,155 @@
+import { describe, it, expect } from "vitest";
+import {
+  pickReferences,
+  dateRangeInRows,
+  findSameMoneyEntry,
+  amountsInRow,
+  formatPastEntry,
+  readAiLines,
+  checkStatementVoucher,
+  type PastEntry,
+} from "./bank-reference";
+
+const line = (accountCode: string, accountName: string, debit: number, credit: number, extra: Partial<PastEntry["lines"][number]> = {}) => ({
+  accountCode,
+  accountName,
+  debit,
+  credit,
+  taxCategory: null,
+  subAccount: null,
+  ...extra,
+});
+
+// 株式会社テストの2月の仕訳（5-13 の手本になるもの）
+const past: PastEntry[] = [
+  {
+    date: "2026-02-10",
+    description: "源泉所得税・住民税 納付（1月分）",
+    lines: [line("2400", "預り金", 55_000, 0), line("2410", "預り金（源泉所得税）", 3_063, 0), line("1120", "普通預金", 0, 58_063)],
+  },
+  {
+    date: "2026-02-20",
+    description: "株式会社ダミー工芸 2月分 仕入",
+    lines: [line("5100", "仕入高", 900_000, 0, { taxCategory: "purchase_10" }), line("1700", "仮払消費税", 90_000, 0), line("2100", "買掛金", 0, 990_000, { subAccount: "株式会社ダミー工芸" })],
+  },
+  {
+    date: "2026-02-28",
+    description: "社会保険料 納付（1月分）",
+    lines: [line("2400", "預り金", 135_000, 0), line("5250", "法定福利費", 140_000, 0), line("1120", "普通預金", 0, 275_000)],
+  },
+  {
+    date: "2026-02-28",
+    description: "有限会社ためし雑貨 入金",
+    lines: [line("1120", "普通預金", 1_144_000, 0), line("1150", "売掛金", 0, 1_144_000, { subAccount: "有限会社ためし雑貨" })],
+  },
+];
+
+describe("pickReferences", () => {
+  it("合計が明細の金額と同じ仕訳を選ぶ（国税 58,063 → 前月の預り金の納付）", () => {
+    const refs = pickReferences({ text: "2026/03/10,国税・地方税 納付,58063,,16303780", amounts: [58_063, 16_303_780] }, past);
+    expect(refs[0].description).toBe("源泉所得税・住民税 納付（1月分）");
+  });
+  it("金額が違っても、相手の名前が補助科目・摘要と同じなら選ぶ", () => {
+    const refs = pickReferences({ text: "振込 有限会社ためし雑貨", amounts: [1_232_000] }, past);
+    expect(refs.map((r) => r.description)).toEqual(["有限会社ためし雑貨 入金"]);
+  });
+  it("行の金額だけが同じ仕訳は弱い手がかり。合計が同じ仕訳を先にする", () => {
+    const extra: PastEntry = { date: "2026-02-27", description: "別の仕訳", lines: [line("5100", "仕入高", 990_000, 0), line("1120", "普通預金", 0, 990_000)] };
+    const refs = pickReferences({ text: "振込 カ）ダミーコウゲイ", amounts: [990_000] }, [...past, extra]);
+    expect(refs[0].description).toBe("別の仕訳");
+    expect(refs.map((r) => r.description)).toContain("株式会社ダミー工芸 2月分 仕入");
+  });
+  it("何も当たらなければ選ばない・最大の本数で切る", () => {
+    expect(pickReferences({ text: "ATM引出", amounts: [50_000] }, past)).toEqual([]);
+    expect(pickReferences({ text: "x", amounts: [58_063, 275_000, 1_144_000] }, past, 2)).toHaveLength(2);
+  });
+});
+
+describe("dateRangeInRows / amountsInRow", () => {
+  it("最初と最後の日付を拾う（いろいろな書き方）", () => {
+    expect(dateRangeInRows([["2026/03/10", "x"], ["2026/3/2", "y"], ["2026年3月31日"]])).toEqual({ from: "2026-03-02", to: "2026-03-31" });
+    expect(dateRangeInRows([["口座", "1234"]])).toBeNull();
+  });
+  it("金額だけを拾う（日付・空欄は拾わない）", () => {
+    expect(amountsInRow(["2026/03/10", "国税", "58,063", "", "16303780"])).toEqual([58_063, 16_303_780]);
+    expect(amountsInRow(["20260310", "¥1,200"])).toEqual([1_200]);
+  });
+});
+
+describe("formatPastEntry", () => {
+  it("補助科目と税区分を添えて1行にする", () => {
+    expect(formatPastEntry(past[1])).toBe(
+      "2026-02-20 「株式会社ダミー工芸 2月分 仕入」 借方: 5100 仕入高 900000 [purchase_10] ／ 1700 仮払消費税 90000 ｜ 貸方: 2100 買掛金（補助:株式会社ダミー工芸） 990000"
+    );
+  });
+});
+
+describe("readAiLines", () => {
+  it("科目・金額・税区分・補助科目を読み、読めない行は捨てる", () => {
+    const lines = readAiLines([
+      { accountCode: "5310", debit: 28000, credit: 0, taxCategory: "purchase_10" },
+      { accountCode: "1700", debit: 2800, credit: 0, taxCategory: "でたらめ" },
+      { accountCode: "1120", debit: 0, credit: 30800, subAccount: " " },
+      { accountCode: "", debit: 100, credit: 0 },
+      { accountCode: "9999", debit: 100, credit: 100 },
+    ]);
+    expect(lines).toEqual([
+      { accountCode: "5310", debit: 28000, credit: 0, taxCategory: "purchase_10", subAccount: null },
+      { accountCode: "1700", debit: 2800, credit: 0, taxCategory: null, subAccount: null },
+      { accountCode: "1120", debit: 0, credit: 30800, taxCategory: null, subAccount: null },
+    ]);
+    expect(readAiLines("x")).toEqual([]);
+  });
+});
+
+describe("checkStatementVoucher", () => {
+  const bank = (code: string) => code === "1120";
+  const l = (accountCode: string, debit: number, credit: number) => ({ accountCode, debit, credit, taxCategory: null, subAccount: null });
+  it("合っていれば null", () => {
+    expect(checkStatementVoucher([l("2400", 55_000, 0), l("2410", 3_063, 0), l("1120", 0, 58_063)], 58_063, "out", bank)).toBeNull();
+    expect(checkStatementVoucher([l("1120", 1_232_000, 0), l("1150", 0, 1_232_000)], 1_232_000, "in", bank)).toBeNull();
+  });
+  it("給与のように、総額で立てて手取りを払う仕訳も合っている（預金の行が明細の金額なら）", () => {
+    expect(checkStatementVoucher([l("5200", 900_000, 0), l("2400", 0, 190_000), l("1120", 0, 710_000)], 710_000, "out", bank)).toBeNull();
+  });
+  it("貸借が合わない・預金の行が明細の金額と違う・預金の行が無いときは理由を返す", () => {
+    expect(checkStatementVoucher([l("5310", 28_000, 0), l("1120", 0, 30_800)], 30_800, "out", bank)).toMatch(/合いません/);
+    expect(checkStatementVoucher([l("5310", 30_000, 0), l("1120", 0, 30_000)], 30_800, "out", bank)).toMatch(/支払元/);
+    expect(checkStatementVoucher([l("5310", 30_800, 0), l("1100", 0, 30_800)], 30_800, "out", bank)).toMatch(/支払元/);
+    expect(checkStatementVoucher([l("1120", 0, 30_800)], 30_800, "out", bank)).toMatch(/そろって/);
+  });
+});
+
+describe("findSameMoneyEntry", () => {
+  const bank = (code: string) => code === "1120";
+  it("同じ日・同じ向き・同じ金額の預金の行がある仕訳を見つける", () => {
+    const payroll: PastEntry = {
+      date: "2026-03-25",
+      description: "3月分 給与",
+      lines: [line("5200", "給料手当", 900_000, 0), line("2400", "預り金", 0, 190_000), line("1120", "普通預金", 0, 710_000)],
+    };
+    expect(findSameMoneyEntry([payroll], "2026-03-25", 710_000, "out", bank)?.description).toBe("3月分 給与");
+  });
+  it("日・向き・金額のどれかが違えば別の取引", () => {
+    const e: PastEntry = { date: "2026-03-25", description: "x", lines: [line("5200", "給料手当", 710_000, 0), line("1120", "普通預金", 0, 710_000)] };
+    expect(findSameMoneyEntry([e], "2026-03-26", 710_000, "out", bank)).toBeNull();
+    expect(findSameMoneyEntry([e], "2026-03-25", 710_000, "in", bank)).toBeNull();
+    expect(findSameMoneyEntry([e], "2026-03-25", 700_000, "out", bank)).toBeNull();
+  });
+});
+
+describe("findSameMoneyEntry（何本かの合計）", () => {
+  const bank = (code: string) => code === "1120";
+  const pay = (name: string, net: number): PastEntry => ({
+    date: "2026-03-25",
+    description: `2026-03 給与 ${name}`,
+    lines: [line("5200", "給料手当", net + 50_000, 0), line("2400", "預り金", 0, 50_000), line("1120", "普通預金", 0, net)],
+  });
+  it("1人1本の給与の仕訳の合計が、通帳の「給与振込 3名」と同じなら入力済み", () => {
+    const r = findSameMoneyEntry([pay("花子", 230_000), pay("次郎", 240_000), pay("一郎", 240_000)], "2026-03-25", 710_000, "out", bank);
+    expect(r?.description).toBe("2026-03 給与 花子 ほか2件（合計が同じ）");
+  });
+  it("どの組み合わせでも合わなければ入力済みではない", () => {
+    expect(findSameMoneyEntry([pay("花子", 230_000), pay("次郎", 240_000)], "2026-03-25", 710_000, "out", bank)).toBeNull();
+  });
+});

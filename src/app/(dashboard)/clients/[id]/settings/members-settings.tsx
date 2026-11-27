@@ -11,11 +11,13 @@ import { useParams } from "next/navigation";
 import { Users, Loader2, Ban, RotateCcw, UserPlus, ShieldCheck, Eye } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { handleFormNav } from "@/components/ui/form-nav";
 import { Badge } from "@/components/ui/badge";
 import { cn, formatDate } from "@/lib/utils";
 import {
   getClientMembers,
   setFirmMemberBlocked,
+  setFirmMemberRole,
   updateClientUserAccess,
   createClientUser,
   type ClientMembers,
@@ -67,6 +69,8 @@ export function MembersSettingsContent() {
 
   const me = data.me;
   const canManageUsers = me.isOwner || (me.kind === "firm" && me.canWrite);
+  // 事務所のメンバーの役割を変えられるのは、事務所の管理者とシステム管理者
+  const canChangeFirmRole = me.kind === "super_admin" || (me.kind === "firm" && me.role === "admin");
 
   return (
     <div className="space-y-5 max-w-4xl">
@@ -103,7 +107,25 @@ export function MembersSettingsContent() {
               <li key={m.userId} className={cn("flex flex-wrap items-center gap-3 px-3 py-2 text-sm", m.blocked && "bg-destructive/5")}>
                 <span className="font-medium">{m.name || m.email}</span>
                 <span className="text-xs text-muted-foreground">{m.email}</span>
-                <Badge variant="muted">{FIRM_ROLE[m.role] ?? m.role}</Badge>
+                {canChangeFirmRole ? (
+                  <select
+                    aria-label={`${m.name || m.email} の役割`}
+                    value={m.role}
+                    disabled={busy === `role-${m.userId}`}
+                    onChange={(e) => {
+                      const role = e.target.value as "admin" | "staff" | "viewer";
+                      if (!confirm(`${m.name || m.email} の役割を「${FIRM_ROLE[role]}」に変えます。よろしいですか？`)) return;
+                      run(`role-${m.userId}`, () => setFirmMemberRole(id, m.userId, role));
+                    }}
+                    className="px-2 py-1 rounded-md border border-border bg-card text-foreground text-xs"
+                  >
+                    <option value="admin">{FIRM_ROLE.admin}</option>
+                    <option value="staff">{FIRM_ROLE.staff}</option>
+                    <option value="viewer">{FIRM_ROLE.viewer}（見るだけ）</option>
+                  </select>
+                ) : (
+                  <Badge variant="muted">{FIRM_ROLE[m.role] ?? m.role}</Badge>
+                )}
                 {m.blocked && (
                   <Badge variant="destructive">
                     アクセス停止中{m.blockedAt ? `（${formatDate(m.blockedAt)}〜）` : ""}
@@ -143,6 +165,11 @@ export function MembersSettingsContent() {
           </ul>
         )}
         {!me.isOwner && <p className="text-xs text-muted-foreground">アクセスを止められるのは、この会社の社長だけです。</p>}
+        <p className="text-xs text-muted-foreground">
+          {canChangeFirmRole
+            ? "役割は、税理士（管理者）・スタッフ・閲覧専用（見るだけ。入力・修正はできない）から選べます。変えると、その人が次に画面を開いたときから効きます。"
+            : "役割を変えられるのは、事務所の管理者だけです。"}
+        </p>
       </Card>
 
       {/* 顧問先のユーザー */}
@@ -166,7 +193,8 @@ export function MembersSettingsContent() {
         </div>
 
         {adding && (
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-2 rounded-lg border border-border p-3">
+          // Enter で次の欄へ、最後の欄からは「追加する」ボタンへ
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-2 rounded-lg border border-border p-3" onKeyDown={handleFormNav}>
             <input placeholder="名前" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={fieldCls} />
             <input placeholder="メールアドレス" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className={fieldCls} />
             <input
@@ -187,6 +215,7 @@ export function MembersSettingsContent() {
                 やめる
               </Button>
               <Button
+                data-form-submit
                 size="sm"
                 disabled={busy === "add" || !form.name.trim() || !form.email.trim() || form.password.length < 8}
                 onClick={() =>

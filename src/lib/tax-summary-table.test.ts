@@ -47,3 +47,16 @@ describe("消費税の集計表", () => {
     expect(cell(tabs, "10", "sales", "taxable")?.count).toBe(1);
   });
 });
+
+describe("返還の行が無い区分の逆向きの行", () => {
+  it("対象外売上は、借方に書いた売上（固定資産売却益の振替など）を差し引く（足さない）", () => {
+    const tabs = buildConsumptionTaxTable([
+      { side: "sales", code: "sales_out_of_scope", net: 110000, tax: 0, gross: 110000 },
+      { side: "sales", code: "sales_out_of_scope", net: -110000, tax: 0, gross: -110000 },
+      { side: "sales", code: "sales_out_of_scope", net: 5000, tax: 0, gross: 5000 },
+    ]);
+    const row = tabs[0].sales.find((r) => r.key === "out_of_scope")!;
+    expect(row.cell.gross).toBe(5000);
+    expect(row.cell.count).toBe(3);
+  });
+});

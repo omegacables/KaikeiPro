@@ -24,7 +24,7 @@ import { useData } from "@/lib/use-data";
 import { useClientRole } from "@/lib/use-client-role";
 import { handleBarKeyNav } from "@/lib/key-nav";
 import { toJstDate } from "@/lib/fiscal";
-import { defaultTaxCategory } from "@/lib/tax-category";
+import { taxCategoryOnAccountChange } from "@/lib/tax-category";
 import {
   END_OF_MONTH,
   INTERVAL_OPTIONS,
@@ -53,6 +53,7 @@ import {
 } from "@/actions/recurring-journals";
 import { getAccounts } from "@/actions/accounts";
 import { getSubAccounts, ensureSubAccounts, type SubAccount } from "@/actions/sub-accounts";
+import { IconButton } from "@/components/ui/icon-button";
 
 // ---------------------------------------------------------------------------
 // 入力欄の形
@@ -333,7 +334,7 @@ export default function RecurringJournalsPage() {
           account: patch.account,
           amount: l.amount,
           sub: EMPTY_SUB,
-          tax: acc ? defaultTaxCategory(acc.categoryType, acc.name) ?? "" : "",
+          tax: acc ? taxCategoryOnAccountChange(l.tax, acc.categoryType, acc.name, side) ?? "" : l.tax,
         };
       });
       return { ...f, [side]: lines };
@@ -379,12 +380,12 @@ export default function RecurringJournalsPage() {
       }
       const saved = inputFromForm(current);
       await saveRecurringJournal(id, saved, current.id);
-      setNotice(`「${saved.name.trim()}」を保存しました。${current.id ? "すでに作った仕訳は変わりません。" : ""}`);
+      setNotice(`「${saved.name.trim()}」を登録しました。${current.id ? "すでに作った仕訳は変わりません。" : ""}`);
       setForm(null);
       refetch();
     } catch (e) {
       // 失敗しても入力内容は消さない（直してやり直せるように）
-      setFormError(e instanceof Error ? e.message : "保存に失敗しました");
+      setFormError(e instanceof Error ? e.message : "登録に失敗しました");
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -522,9 +523,9 @@ export default function RecurringJournalsPage() {
             <Check className="size-4 shrink-0 mt-0.5" />
             {notice}
           </span>
-          <button onClick={() => setNotice(null)} className="text-success hover:opacity-80" title="閉じる">
+          <IconButton unstyled label="閉じる" onClick={() => setNotice(null)} className="text-success hover:opacity-80">
             <X className="size-4" />
-          </button>
+          </IconButton>
         </div>
       )}
 
@@ -537,14 +538,14 @@ export default function RecurringJournalsPage() {
                 <Search className="size-5 text-primary" />
                 既存の仕訳から作る
               </CardTitle>
-              <button onClick={() => setPickerOpen(false)} className="text-muted-foreground hover:text-foreground" title="閉じる">
+              <IconButton unstyled label="閉じる" onClick={() => setPickerOpen(false)} className="text-muted-foreground hover:text-foreground">
                 <X className="size-5" />
-              </button>
+              </IconButton>
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-sm text-muted-foreground">
-              元にする仕訳を選ぶと、科目・金額・税区分を写した入力欄が開きます（まだ保存はされません）。開始月はその仕訳の翌月になります。
+              元にする仕訳を選ぶと、科目・金額・税区分を写した入力欄が開きます（まだ登録はされません）。開始月はその仕訳の翌月になります。
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -797,21 +798,19 @@ export default function RecurringJournalsPage() {
                         {canWrite && (
                           <td className="px-3 py-2.5">
                             <div className="flex items-center justify-end gap-2">
-                              <button
+                              <IconButton unstyled label="編集する"
                                 onClick={() => openEdit(r)}
                                 className="text-muted-foreground hover:text-foreground"
-                                title="編集"
                               >
                                 <Pencil className="size-4" />
-                              </button>
-                              <button
+                              </IconButton>
+                              <IconButton unstyled label="削除する"
                                 onClick={() => remove(r)}
                                 disabled={busyId === r.id}
                                 className="text-destructive hover:text-destructive/80 disabled:opacity-50"
-                                title="削除"
                               >
                                 <Trash2 className="size-4" />
-                              </button>
+                              </IconButton>
                             </div>
                           </td>
                         )}
@@ -885,9 +884,9 @@ function RecurringForm({
             <Repeat className="size-5 text-primary" />
             {form.id ? "定期仕訳を編集" : "新しい定期仕訳"}
           </CardTitle>
-          <button onClick={onCancel} className="text-muted-foreground hover:text-foreground" title="閉じる">
+          <IconButton unstyled label="閉じる" onClick={onCancel} className="text-muted-foreground hover:text-foreground">
             <X className="size-5" />
-          </button>
+          </IconButton>
         </div>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -1022,7 +1021,7 @@ function RecurringForm({
             <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">
               <AlertTriangle className="size-4 shrink-0 mt-0.5" />
               <span>
-                保存して「未作成の月をまとめて作成」を押すと、{monthsRange(pastPending)}の{pastPending.length}件がまとめて作られます。
+                登録して「未作成の月をまとめて作成」を押すと、{monthsRange(pastPending)}の{pastPending.length}件がまとめて作られます。
                 すでに手入力した月があるときは、開始月をその次の月にしてください（二重計上になります）。
               </span>
             </div>
@@ -1046,7 +1045,7 @@ function RecurringForm({
           </Button>
           <Button onClick={onSave} disabled={saving}>
             {saving && <Loader2 className="size-4 animate-spin" />}
-            保存
+            登録
           </Button>
         </div>
       </CardContent>
@@ -1096,14 +1095,13 @@ function LinePanel({
                 />
               </div>
               {lines.length > 1 && (
-                <button
+                <IconButton unstyled label="行を削除する"
                   type="button"
                   onClick={() => onRemove(side, l.key)}
                   className="text-destructive hover:text-destructive/80"
-                  title="行を削除"
                 >
                   <Trash2 className="size-3.5" />
-                </button>
+                </IconButton>
               )}
             </div>
             {l.account && (

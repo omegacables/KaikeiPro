@@ -64,6 +64,7 @@ import {
   netByCounterparty,
   imputedInterestAlert,
   entryTypeLabel,
+  loanBalanceText,
   interestTotals,
   type ImputedInterestAlert,
   type ReconcileResult,
@@ -903,13 +904,12 @@ export default function LoansPage({ params }: { params: Promise<{ id: string }> 
                   className={inputCls + " w-full sm:w-56 pl-8"}
                 />
                 {search && (
-                  <button
+                  <IconButton unstyled label="検索をやめる"
                     onClick={() => setSearch("")}
-                    aria-label="検索をやめる"
                     className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-foreground/60 hover:bg-muted"
                   >
                     <X className="size-4" />
-                  </button>
+                  </IconButton>
                 )}
               </div>
 
@@ -1185,7 +1185,8 @@ function LedgerRow(props: {
           <p
             className={`text-2xl font-bold tabular-nums ${isLend && ledger.balance > 0 ? "text-destructive" : "text-foreground"}`}
           >
-            {formatCurrency(ledger.balance)}
+            {/* 残高が逆転していても − は付けず「超過」と書く */}
+            {loanBalanceText(ledger.balance)}
           </p>
         </div>
         <div className="flex items-center gap-1 ml-2">
@@ -1392,14 +1393,18 @@ function LedgerRow(props: {
                             </Badge>
                           )}
                         </td>
-                        {/* 増えたか減ったかを色でも示す。金額だけだと符号を見落とす */}
+                        {/* 帳簿にマイナス表記は使わない。増えたか減ったかは区分（借入・返済など）で分かるので
+                            金額は正の数で出し、色でも示す。区分が「調整」のときだけは区分から向きが
+                            読めないので、増・減を言葉で添える */}
                         <td
                           className={
                             "py-2 pr-3 text-right tabular-nums font-medium " +
                             (delta >= 0 ? "text-foreground" : "text-destructive")
                           }
                         >
-                          {delta >= 0 ? "+" : "−"}
+                          {entry.entry_type === "adjust" && (
+                            <span className="mr-1 text-[13px]">{delta >= 0 ? "増" : "減"}</span>
+                          )}
                           {formatCurrency(Math.abs(delta))}
                         </td>
                         {/* 支払済みの利息。費用として仕訳に載るが残高は動かさない */}
@@ -2022,9 +2027,9 @@ function LoanFormModal(props: {
           <h2 className="font-bold text-[17px]">
             {props.isEditing ? "相手先を編集" : "相手先を追加"}
           </h2>
-          <button onClick={props.onClose} className="p-1 rounded hover:bg-muted">
+          <IconButton unstyled label="閉じる" onClick={props.onClose} className="p-1 rounded hover:bg-muted">
             <X className="size-5" />
-          </button>
+          </IconButton>
         </div>
 
         <div className="p-5 space-y-4">
@@ -2298,9 +2303,9 @@ function AttachReceiptModal(props: {
       >
         <div className="flex flex-wrap items-center justify-between px-5 py-4 border-b border-border gap-2">
           <h2 className="font-bold text-[17px]">証憑を添付</h2>
-          <button onClick={props.onClose} className="p-1 rounded hover:bg-muted">
+          <IconButton unstyled label="閉じる" onClick={props.onClose} className="p-1 rounded hover:bg-muted">
             <X className="size-5" />
-          </button>
+          </IconButton>
         </div>
 
         <div className="p-5 space-y-3">
@@ -2721,8 +2726,9 @@ function ReconcileSection({
       {result && (
         <div className="space-y-2">
           <div className="flex flex-wrap gap-4 text-[17px]">
-            <span>台帳の残高 {formatCurrency(result.ledgerBalance)}</span>
-            <span>仕訳の残高 {formatCurrency(result.journalBalance)}</span>
+            {/* 突き合わせの途中では残高が逆転していることもある。− は付けず「超過」と書く */}
+            <span>台帳の残高 {loanBalanceText(result.ledgerBalance)}</span>
+            <span>仕訳の残高 {loanBalanceText(result.journalBalance)}</span>
             {result.matched ? (
               <Badge variant="success">一致しています</Badge>
             ) : (

@@ -5,6 +5,7 @@ import { Search, Loader2, Landmark, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { JAPAN_BANKS, type JapanBank } from "@/lib/japan-banks";
+import { IconButton } from "@/components/ui/icon-button";
 
 // 検索用の正規化: 全角英数→半角、ひらがな→カタカナ、小文字化
 function normalize(s: string): string {
@@ -65,9 +66,9 @@ export function BankSelectModal({
             <Landmark className="size-4 text-primary" />
             明細アップロード用の口座作成
           </h3>
-          <button onClick={handleClose} className="text-muted-foreground hover:text-foreground">
+          <IconButton unstyled label="閉じる" onClick={handleClose} className="text-muted-foreground hover:text-foreground">
             <X className="size-5" />
-          </button>
+          </IconButton>
         </div>
 
         <div className="px-6 py-4 space-y-4 overflow-y-auto">

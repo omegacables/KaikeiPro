@@ -3,8 +3,10 @@
 import { createServerSupabaseClient, createAdminSupabaseClient } from "@/lib/supabase";
 import { assertRecordsAccess, assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
 import { recordLearnedRule } from "./learned-rules";
-import { sanitizeTaxCategory, taxCategoryAllowed, taxCategoryInfo } from "@/lib/tax-category";
+import { classifyEntryLines } from "@/lib/tax-classify-db";
+import { defaultTaxCategory, sanitizeTaxCategory, taxCategoryAllowed, taxCategoryInfo } from "@/lib/tax-category";
 import type { Database } from "@/types/database";
+import { dbError } from "@/lib/db-error";
 
 type JournalEntryRow = Database["public"]["Tables"]["journal_entries"]["Row"];
 type JournalEntryInsert = Database["public"]["Tables"]["journal_entries"]["Insert"];
@@ -59,7 +61,7 @@ export async function getJournalEntries(clientId: string) {
     .order("entry_date", { ascending: false })
     .limit(100);
 
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return data;
 }
 
@@ -77,7 +79,7 @@ export async function getJournalEntry(id: string) {
     .eq("id", id)
     .single();
 
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return data;
 }
 
@@ -94,7 +96,7 @@ export async function createJournalEntry(
     .select()
     .single();
 
-  if (entryError) throw new Error(entryError.message);
+  if (entryError) throw dbError(entryError);
 
   if (lines.length > 0) {
     const { error: linesError } = await supabase
@@ -107,7 +109,7 @@ export async function createJournalEntry(
         }))
       );
 
-    if (linesError) throw new Error(linesError.message);
+    if (linesError) throw dbError(linesError);
   }
 
   // 学習（簡易）: 摘要のある単純な1借1貸の手入力仕訳を ground truth として記録
@@ -141,7 +143,7 @@ export async function updateJournalEntry(
     .select()
     .single();
 
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return data as JournalEntryRow;
 }
 
@@ -155,7 +157,8 @@ export async function updateJournalEntry(
  */
 export async function updateJournalEntryWithLines(
   id: string,
-  header: { entry_date: string; description: string | null; needs_review?: boolean },
+  /** status: "confirmed" を渡すと、下書きの仕訳を「確認済」にする（人が中身を見て「登録する」を押した） */
+  header: { entry_date: string; description: string | null; needs_review?: boolean; status?: "confirmed" },
   lines: {
     account_id: string;
     debit_amount: number;
@@ -271,16 +274,17 @@ export async function updateJournalEntryWithLines(
       entry_date: header.entry_date,
       description: header.description?.trim() || null,
       needs_review: header.needs_review ?? false,
+      ...(header.status ? { status: header.status } : {}),
     })
     .eq("id", id);
-  if (hErr) throw new Error(hErr.message);
+  if (hErr) throw dbError(hErr);
 
   // 明細を入れ替え（削除→再作成）
   const { error: delErr } = await admin
     .from("journal_entry_lines")
     .delete()
     .eq("journal_entry_id", id);
-  if (delErr) throw new Error(delErr.message);
+  if (delErr) throw dbError(delErr);
 
   const { error: insErr } = await admin.from("journal_entry_lines").insert(
     cleaned.map((l, i) => ({
@@ -289,7 +293,26 @@ export async function updateJournalEntryWithLines(
       sort_order: i,
     }))
   );
-  if (insErr) throw new Error(insErr.message);
+  if (insErr) throw dbError(insErr);
+}
+
+/**
+ * 下書きの仕訳を「確認済」にする（中身は変えない）。
+ * AI・定期仕訳などが自動で作った仕訳を、人が見て「これでよい」としたときに使う。
+ * 書き込みの権限はデータベース（RLS）でも確かめる。締めた会計年度の仕訳は変えられない。
+ */
+export async function confirmJournalEntry(id: string): Promise<void> {
+  await resolveClientIdForRecord("journal_entries", id);
+  const admin = createAdminSupabaseClient();
+  await assertNotInLockedFiscalYear(admin, [id]);
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase
+    .from("journal_entries")
+    .update({ status: "confirmed", needs_review: false })
+    .eq("id", id)
+    .select("id");
+  if (error) throw dbError(error);
+  if (!data || data.length === 0) throw new Error("この操作をする権限がありません（閲覧専用のアカウントでは、入力・変更・削除はできません）");
 }
 
 export async function deleteJournalEntry(id: string) {
@@ -350,13 +373,24 @@ export async function deleteJournalEntries(ids: string[]): Promise<void> {
   }
 }
 
-export type JournalImportRow = {
+/** 取り込む仕訳1本（他ソフトの表から、伝票番号などでまとめたもの） */
+export type JournalImportVoucher = {
   date: string;
-  debitAccountCode: string;
-  debitAmount: number;
-  creditAccountCode: string;
-  creditAmount: number;
   description?: string | null;
+  lines: {
+    accountCode: string;
+    debit: number;
+    credit: number;
+    taxCategory?: string | null;
+    /** 補助科目（その会社の、その科目の補助科目だけ受け付ける） */
+    subAccountId?: string | null;
+  }[];
+  /** 表の中の行番号（1始まり・見出しの行を含む）。エラーの知らせに使う */
+  sourceRows?: number[];
+  /** 通帳・カード明細のPDFから読んだ行（statement_lines）。仕訳を作ったら行を仕訳済みにしてつなぐ */
+  statementLineId?: string | null;
+  /** カードの利用明細の行なら、その利用の金額と向き（out=利用、in=返金）。カード取引の画面にも載せるのに使う */
+  cardUse?: { amount: number; direction: "in" | "out"; description: string } | null;
 };
 
 export type JournalImportResult = {
@@ -380,13 +414,30 @@ function normalizeDate(input: string): string | null {
 
 /**
  * CSV/Excel から仕訳を一括インポート。
- * 各行 = 1仕訳（借方1行・貸方1行のシンプルな複式）。
- * 借方金額と貸方金額が一致する必要がある。
+ * 1本の仕訳に何行でも入れられる（他ソフトの書き出しは、1本が伝票番号の同じ何行かに分かれている）。
+ * 仕訳ごとに確かめる: 日付・その会社の科目・金額は正の整数・借方と貸方の合計が同じ・締めた年度に入らない。
+ * 税区分は表のものを使い、その科目で選べない区分なら捨てる。表に無ければ科目の初期値（手入力と同じ）。
  */
 export async function importJournalEntries(
   clientId: string,
-  rows: JournalImportRow[]
+  vouchers: JournalImportVoucher[],
+  /**
+   * source: 仕訳の出どころ。通帳の明細から作った仕訳は "bank"、カードの明細は "card"（どちらも摘要と科目を学習する）。
+   * cardAccountId: カードの明細のとき、どのカードか。渡すと、登録した行をカード取引の画面にも「仕訳済」で載せる
+   * （AIの取込箱から入れたカード明細も、カード取引の画面で見られるようにするため）
+   */
+  options: { source?: "import" | "bank" | "card"; cardAccountId?: string | null } = {}
 ): Promise<JournalImportResult> {
+  const source = options.source ?? "import";
+  if (options.cardAccountId) {
+    const { data: card } = await (await createServerSupabaseClient())
+      .from("card_accounts")
+      .select("id")
+      .eq("id", options.cardAccountId)
+      .eq("client_id", clientId)
+      .maybeSingle();
+    if (!card) throw new Error("選んだカードが見つかりません");
+  }
   const supabase = await createServerSupabaseClient();
   const {
     data: { user },
@@ -394,102 +445,138 @@ export async function importJournalEntries(
   if (!user) throw new Error("認証が必要です");
   await assertClientAccess(clientId);
 
-  // 勘定科目マスタ取得（コード→IDの解決用）
+  // 勘定科目（その会社の科目と共通の科目。候補を作るときと同じ範囲）
   const { data: accounts, error: accErr } = await supabase
     .from("accounts")
-    .select("id, code")
-    .eq("client_id", clientId);
-  if (accErr) throw new Error(accErr.message);
+    .select("id, code, name, client_id, account_categories(type)")
+    .or(`client_id.eq.${clientId},client_id.is.null`);
+  if (accErr) throw dbError(accErr);
 
-  const codeToId = new Map<string, string>();
+  const byCode = new Map<string, { id: string; name: string; type: string }>();
   for (const a of accounts ?? []) {
-    if (a.code) codeToId.set(String(a.code).trim(), a.id);
+    if (!a.code) continue;
+    const code = String(a.code).trim();
+    const type = (a.account_categories as unknown as { type: string } | null)?.type ?? "";
+    // 同じコードがあれば、その会社の科目を先に使う（共通の科目は client_id が無い）
+    if (!byCode.has(code) || a.client_id) byCode.set(code, { id: a.id, name: a.name, type });
   }
+
+  // 補助科目（この会社のもの。どの科目の補助科目か）
+  const { data: subAccounts } = await supabase.from("sub_accounts").select("id, account_id").eq("client_id", clientId);
+  const subAccountOf = new Map((subAccounts ?? []).map((sa) => [sa.id, sa.account_id]));
+
+  // 締めた（ロック済みの）年度
+  const { data: lockedYears } = await supabase
+    .from("fiscal_years")
+    .select("start_date, end_date")
+    .eq("client_id", clientId)
+    .eq("status", "locked");
 
   const errors: { row: number; message: string }[] = [];
   let created = 0;
 
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const lineNo = i + 2; // 1-based + ヘッダ行
+  for (let i = 0; i < vouchers.length; i++) {
+    const v = vouchers[i];
+    const lineNo = v.sourceRows?.[0] ?? i + 2;
+    const fail = (message: string) => errors.push({ row: lineNo, message });
 
-    const date = normalizeDate(row.date);
-    if (!date) {
-      errors.push({ row: lineNo, message: `日付が不正です: "${row.date}"` });
-      continue;
-    }
-
-    const debitId = codeToId.get(String(row.debitAccountCode).trim());
-    if (!debitId) {
-      errors.push({ row: lineNo, message: `借方勘定科目コードが見つかりません: "${row.debitAccountCode}"` });
+    const date = normalizeDate(v.date ?? "");
+    if (!date) { fail(`日付が不正です: "${v.date}"`); continue; }
+    if ((lockedYears ?? []).some((y) => y.start_date <= date && date <= y.end_date)) {
+      fail(`${date} は締めた（ロック済みの）会計年度に入るため登録できません`);
       continue;
     }
 
-    const creditId = codeToId.get(String(row.creditAccountCode).trim());
-    if (!creditId) {
-      errors.push({ row: lineNo, message: `貸方勘定科目コードが見つかりません: "${row.creditAccountCode}"` });
-      continue;
+    const rows: Omit<JournalLineInsert, "journal_entry_id">[] = [];
+    let bad: string | null = null;
+    for (const l of v.lines ?? []) {
+      const acc = byCode.get(String(l.accountCode ?? "").trim());
+      if (!acc) { bad = `勘定科目コードが見つかりません: "${l.accountCode}"`; break; }
+      const debit = Math.round(Number(l.debit) || 0);
+      const credit = Math.round(Number(l.credit) || 0);
+      if (debit < 0 || credit < 0 || (debit > 0) === (credit > 0)) { bad = `金額が不正です（${acc.name}）`; break; }
+      const fromFile = sanitizeTaxCategory(l.taxCategory);
+      const tax = fromFile && taxCategoryAllowed(acc.type, acc.name, fromFile) ? fromFile : defaultTaxCategory(acc.type, acc.name);
+      if (l.subAccountId && subAccountOf.get(l.subAccountId) !== acc.id) { bad = `補助科目が ${acc.name} のものではありません`; break; }
+      rows.push({
+        account_id: acc.id,
+        debit_amount: debit,
+        credit_amount: credit,
+        tax_category: tax,
+        tax_rate: tax ? taxCategoryInfo(tax)?.rate ?? null : null,
+        sub_account_id: l.subAccountId ?? null,
+        sort_order: rows.length,
+      });
     }
-
-    const debitAmt = Number(row.debitAmount);
-    const creditAmt = Number(row.creditAmount);
-    if (!Number.isFinite(debitAmt) || debitAmt <= 0) {
-      errors.push({ row: lineNo, message: `借方金額が不正です: "${row.debitAmount}"` });
-      continue;
-    }
-    if (!Number.isFinite(creditAmt) || creditAmt <= 0) {
-      errors.push({ row: lineNo, message: `貸方金額が不正です: "${row.creditAmount}"` });
-      continue;
-    }
-    if (Math.round(debitAmt) !== Math.round(creditAmt)) {
-      errors.push({ row: lineNo, message: `借方金額と貸方金額が一致しません (借: ${debitAmt} / 貸: ${creditAmt})` });
-      continue;
-    }
+    if (bad) { fail(bad); continue; }
+    const debitTotal = rows.reduce((s, r) => s + (r.debit_amount ?? 0), 0);
+    const creditTotal = rows.reduce((s, r) => s + (r.credit_amount ?? 0), 0);
+    if (!rows.some((r) => (r.debit_amount ?? 0) > 0) || !rows.some((r) => (r.credit_amount ?? 0) > 0)) { fail("借方と貸方の両方の行が要ります"); continue; }
+    if (debitTotal !== creditTotal) { fail(`借方の合計と貸方の合計が合いません（借方 ${debitTotal} / 貸方 ${creditTotal}）`); continue; }
 
     const { data: entry, error: entryErr } = await supabase
       .from("journal_entries")
       .insert({
         client_id: clientId,
         entry_date: date,
-        description: row.description?.trim() || null,
-        status: "draft",
-        source: "import",
+        description: v.description?.trim() || null,
+        // 人が表で中身を確かめ、選んで「登録」を押したものなので確認済にする
+        status: "confirmed",
+        source,
         created_by: user.id,
       })
       .select("id")
       .single();
-
-    if (entryErr || !entry) {
-      errors.push({ row: lineNo, message: `仕訳作成エラー: ${entryErr?.message ?? "unknown"}` });
-      continue;
-    }
+    if (entryErr || !entry) { fail(`仕訳作成エラー: ${entryErr?.message ?? "unknown"}`); continue; }
 
     const { error: linesErr } = await supabase
       .from("journal_entry_lines")
-      .insert([
-        {
-          journal_entry_id: entry.id,
-          account_id: debitId,
-          debit_amount: Math.round(debitAmt),
-          credit_amount: 0,
-          sort_order: 0,
-        },
-        {
-          journal_entry_id: entry.id,
-          account_id: creditId,
-          debit_amount: 0,
-          credit_amount: Math.round(creditAmt),
-          sort_order: 1,
-        },
-      ]);
-
+      .insert(rows.map((r) => ({ ...r, journal_entry_id: entry.id })));
     if (linesErr) {
       // ロールバック: 作成済みエントリを削除
       await supabase.from("journal_entries").delete().eq("id", entry.id);
-      errors.push({ row: lineNo, message: `仕訳明細作成エラー: ${linesErr.message}` });
+      fail(`仕訳明細作成エラー: ${linesErr.message}`);
       continue;
     }
 
+    // 通帳・カード明細のPDFから読んだ行なら、その行を仕訳済みにして仕訳とつなぐ（この顧問先の行だけ）
+    if (v.statementLineId) {
+      await supabase
+        .from("statement_lines")
+        .update({ status: "journalized", journal_entry_id: entry.id })
+        .eq("id", v.statementLineId)
+        .eq("client_id", clientId)
+        .eq("status", "pending");
+    }
+
+    // カードの明細なら、カード取引の画面にも「仕訳済」で載せる（どのカードの利用か分かるように）
+    if (options.cardAccountId && v.cardUse && v.cardUse.amount > 0) {
+      const { error: cardErr } = await supabase.from("card_transactions").insert({
+        card_account_id: options.cardAccountId,
+        transaction_date: date,
+        description: v.cardUse.description || v.description?.trim() || "（摘要なし）",
+        amount: Math.round(v.cardUse.amount),
+        transaction_type: v.cardUse.direction === "in" ? "refund" : "charge",
+        journal_entry_id: entry.id,
+        match_status: "matched",
+      });
+      if (cardErr) console.error("[import] カード取引への記録に失敗:", cardErr.message);
+    }
+
+    // 学習: 通帳・カードの摘要 → 科目（人が確かめて登録した行＝正解）。次の取込のヒントになる
+    if (source === "bank" || source === "card") {
+      // 科目と摘要から税区分を補う・直す（給与・社会保険料・利息など、はっきりした決まりのあるもの）
+      await classifyEntryLines(supabase, [entry.id]).catch((e) => console.error("[import] 税区分の判別に失敗:", e));
+      const firstDebit = rows.find((r) => (r.debit_amount ?? 0) > 0);
+      const firstCredit = rows.find((r) => (r.credit_amount ?? 0) > 0);
+      if (firstDebit && firstCredit) {
+        await recordLearnedRule(clientId, {
+          keyword: v.description ?? null,
+          accountId: firstDebit.account_id,
+          counterAccountId: firstCredit.account_id,
+        });
+      }
+    }
     created++;
   }
 
@@ -507,7 +594,7 @@ export async function getDescriptionSuggestions(clientId: string, scanLimit = 40
     .order("entry_date", { ascending: false })
     .limit(scanLimit);
 
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
 
   const seen = new Set<string>();
   const out: string[] = [];
@@ -535,6 +622,6 @@ export async function getRecentJournals(clientId: string, limit = 10) {
     .order("entry_date", { ascending: false })
     .limit(limit);
 
-  if (error) throw new Error(error.message);
+  if (error) throw dbError(error);
   return data;
 }

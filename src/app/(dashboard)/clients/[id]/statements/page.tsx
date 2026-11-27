@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, Fragment, type ReactNode } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, Fragment, type ReactNode } from "react";
 import { useParams, useRouter } from "next/navigation";
 import type { PlClassification } from "@/types/database";
 import {
@@ -21,7 +21,7 @@ import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AmountInput } from "@/components/ui/amount-input";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { cn, formatCurrency } from "@/lib/utils";
 import { printPage, downloadCSV } from "@/lib/export";
 import {
@@ -45,7 +45,6 @@ import { fiscalPeriodContaining, type FiscalPeriodRow } from "@/lib/fiscal";
 import { getFiscalPeriodRows } from "@/actions/fiscal-month";
 import { beginLoad, endLoad } from "@/lib/loading-bus";
 import { DateInput } from "@/components/ui/date-input";
-import { formatYen } from "@/lib/wareki";
 import { handleBarKeyNav } from "@/lib/key-nav";
 import {
   MONTH_METRICS,
@@ -55,9 +54,14 @@ import {
   sumSeries,
   subtractSeries,
   isEmptySeries,
+  formatTrendAmount,
+  formatTrendDiff,
+  formatTrendRatio,
+  latestActiveMonth,
   type MonthMetric,
   type TrendSeries,
 } from "@/lib/monthly-trend";
+import { IconButton } from "@/components/ui/icon-button";
 
 
 // ---------------------------------------------------------------------------
@@ -178,6 +182,11 @@ function TrialBalance({ data }: { data: TrialBalanceRow[] }) {
   );
 }
 
+/** 貸借対照表の行の名前。当期純利益がマイナスなら「当期純損失」と呼ぶ（金額は正の数で出す） */
+function bsLabel(item: BSItem): string {
+  return item.name === "当期純利益" && item.amount < 0 ? "当期純損失" : item.name;
+}
+
 function BSSection({
   items,
   depth = 0,
@@ -189,7 +198,11 @@ function BSSection({
 }) {
   return (
     <>
-      {items.map((item) => {
+      {/* 残高が0の科目（決算で振り替えた仮払消費税・仮受消費税など）は行ごと出さない。
+          0円の行が並ぶと、経理を知らない人には何か残っているように見えるため。
+          当期純利益は損益の結果を示す決まった行なので0でも出す。部の合計は呼び出し側で出す。
+          全科目を並べる合計残高試算表では隠さない */}
+      {items.filter((item) => item.amount !== 0 || item.name === "当期純利益").map((item) => {
         const clickable = !!onAccountClick && item.name !== "当期純利益";
         return (
           <div
@@ -205,8 +218,14 @@ function BSSection({
             onClick={() => clickable && onAccountClick!(item.name)}
             title={clickable ? `${item.name} の元帳を表示` : undefined}
           >
-            <span className="text-sm">{item.name}</span>
-            <span className="font-mono text-sm">{formatCurrency(item.amount)}</span>
+            <span className="text-sm">
+              {bsLabel(item)}
+              {/* 部の合計から差し引く科目（貸倒引当金・減価償却累計額など）は、マイナス記号ではなく「控除」で示す */}
+              {item.amount < 0 && (
+                <span className="ml-1.5 rounded border border-border px-1 py-0.5 text-[11px] font-medium text-foreground/80">控除</span>
+              )}
+            </span>
+            <span className="font-mono text-sm">{formatCurrency(Math.abs(item.amount))}</span>
           </div>
         );
       })}
@@ -346,20 +365,40 @@ function PLSectionRows({
     <>
       <div className="flex flex-wrap items-center justify-between gap-8 py-1 px-2 font-bold text-foreground border-b border-border">
         <span>{numeral ? `${numeral} ` : ""}{title}</span>
-        <span className="font-mono">{formatCurrency(total)}</span>
+        <PlAmount amount={total} />
       </div>
-      {items.map((it) => (
+      {/* 0円の科目（売却が無かった年の固定資産売却益など）は行を出さない。
+          区分の見出しと合計は、0でも損益の段階が分かるよう残す */}
+      {items.filter((it) => it.amount !== 0).map((it) => (
         <div
           key={it.code}
           className="flex flex-wrap items-center justify-between gap-8 py-0.5 border-b border-border/30 text-muted-foreground"
           style={{ paddingLeft: "24px", paddingRight: "8px" }}
         >
           <span>{it.name}</span>
-          <span className="font-mono">{formatCurrency(it.amount)}</span>
+          <PlAmount amount={it.amount} />
         </div>
       ))}
     </>
   );
+}
+
+/**
+ * 損益計算書の科目・区分の金額。帳簿にマイナス表記は使わないので、逆向き（収益の科目の借方など）の金額は
+ * 正の数にして「控除」の印を付ける（貸借対照表の控除科目と同じ出し方）
+ */
+function PlAmount({ amount }: { amount: number }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 font-mono">
+      {amount < 0 && <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-sans font-bold text-muted-foreground">控除</span>}
+      {formatCurrency(Math.abs(amount))}
+    </span>
+  );
+}
+
+/** 段階利益の名前。マイナスのときは「営業損失」のように「損失」と呼ぶ（金額は正の数で出す） */
+function profitLabel(label: string, amount: number): string {
+  return amount < 0 ? label.replace(/利益$/, "損失") : label;
 }
 
 // 段階利益の行（売上総利益・営業利益・経常利益・税引前当期純利益・当期純利益）
@@ -381,9 +420,9 @@ function PLProfitRow({
           : "py-1 mt-1 border-y border-border bg-muted/30"
       )}
     >
-      <span>{label}</span>
+      <span>{profitLabel(label, amount)}</span>
       <span className={cn("font-mono", amount >= 0 ? "text-success" : "text-destructive")}>
-        {formatCurrency(amount)}
+        {formatCurrency(Math.abs(amount))}
       </span>
     </div>
   );
@@ -500,9 +539,8 @@ const BS_GROUPS: { key: string; label: string }[] = [
   { key: "liability", label: "負債" },
   { key: "equity", label: "純資産" },
 ];
-/** 月次推移表の金額。マイナスは会計慣行の△で表す */
-const yen = (n: number) => (n === 0 ? "-" : formatYen(n));
-const pct = (n: number | null) => (n == null ? "-" : `${n < 0 ? "△" : ""}${Math.abs(n).toFixed(1)}%`);
+// 月次推移表の金額・差額・割合の表記は src/lib/monthly-trend.ts（formatTrend*）。
+// 帳簿にマイナス表記は使わないので △ は出さず、差額は「増」「減」、逆向きの金額は「控除」「損失」で示す
 
 /**
  * 月次推移表（全科目）。
@@ -536,10 +574,46 @@ function MonthlyTrendTable({
   const base = groupSeries(mode === "pl" ? "revenue" : "asset");
   const baseLabel = mode === "pl" ? "売上高比" : "総資産比";
 
-  const monthCell = (series: TrendSeries, idx: number) => {
+  // 月が12列あると表が横に長く、開いた直後は期首の月しか見えない。
+  // 期の途中では知りたいのは最近の月なので、数字が動いた最後の月が見える所まで横にずらしておく
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const latestIdx = useMemo(() => latestActiveMonth(data, mode), [data, mode]);
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box || latestIdx == null) return;
+    const th = box.querySelector<HTMLElement>(`th[data-month="${latestIdx}"]`);
+    if (!th) return;
+    // その月の右端が、表の見えている幅の右端に来るようにする（それより前の月は左に並んで見える）
+    const viewRight = box.getBoundingClientRect().left + box.clientLeft + box.clientWidth;
+    box.scrollLeft = Math.max(0, box.scrollLeft + th.getBoundingClientRect().right - viewRight);
+  }, [data, latestIdx]);
+
+  // 横スクロールバーは表の箱の下端に出る。箱が画面より下まで伸びるとバーに手が届かないので、
+  // 箱の高さを「画面の下端まで」に抑え、バーが表のすぐ下・画面の中に来るようにする
+  const hasData = data.length > 0;
+  const [boxMaxH, setBoxMaxH] = useState<number | null>(null);
+  useEffect(() => {
+    if (!hasData) return;
+    const fit = () => {
+      const box = scrollRef.current;
+      if (!box) return;
+      const top = Math.max(0, box.getBoundingClientRect().top);
+      setBoxMaxH(Math.max(240, Math.round(window.innerHeight - top - 16)));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [hasData]);
+
+  /** @param negativeLabel 逆向きの金額に添える言葉（差引損益は「損失」） */
+  const monthCell = (series: TrendSeries, idx: number, negativeLabel?: string) => {
     const v = monthValue(series, idx, metric, base);
     if (v == null) return "-";
-    return isRatioMetric(metric) ? pct(v) : yen(v);
+    if (metric === "mom_diff" || metric === "yoy_diff") return formatTrendDiff(v);
+    if (isRatioMetric(metric)) {
+      return formatTrendRatio(v, metric === "yoy_ratio" ? "growth" : "composition", negativeLabel);
+    }
+    return formatTrendAmount(v, negativeLabel);
   };
 
   const Toggle = ({
@@ -562,18 +636,31 @@ function MonthlyTrendTable({
     </button>
   );
 
-  const SummaryCells = ({ series, strong }: { series: TrendSeries; strong?: boolean }) => {
+  const SummaryCells = ({
+    series,
+    strong,
+    negativeLabel,
+  }: {
+    series: TrendSeries;
+    strong?: boolean;
+    negativeLabel?: string;
+  }) => {
     const c = summaryColumns(series, mode, base);
     const cls = cn("px-2 py-1.5 text-right font-mono whitespace-nowrap", strong && "font-bold");
     return (
       <>
-        <td className={cn(cls, "bg-muted/10 border-l border-border text-foreground")}>{yen(c.current)}</td>
-        <td className={cn(cls, "text-muted-foreground")}>{yen(c.prev)}</td>
-        <td className={cn(cls, c.diff < 0 ? "text-destructive" : c.diff > 0 ? "text-success" : "text-muted-foreground")}>
-          {yen(c.diff)}
+        <td className={cn(cls, "bg-muted/10 border-l border-border text-foreground")}>
+          {formatTrendAmount(c.current, negativeLabel)}
         </td>
-        <td className={cn(cls, "text-muted-foreground")}>{pct(c.prevRatio)}</td>
-        <td className={cn(cls, "text-muted-foreground")}>{pct(c.composition)}</td>
+        <td className={cn(cls, "text-muted-foreground")}>{formatTrendAmount(c.prev, negativeLabel)}</td>
+        {/* 差額は △ ではなく「増」「減」で向きを示し、色でも分ける */}
+        <td className={cn(cls, c.diff < 0 ? "text-destructive" : c.diff > 0 ? "text-success" : "text-muted-foreground")}>
+          {formatTrendDiff(c.diff)}
+        </td>
+        <td className={cn(cls, "text-muted-foreground")}>{formatTrendRatio(c.prevRatio, "growth")}</td>
+        <td className={cn(cls, "text-muted-foreground")}>
+          {formatTrendRatio(c.composition, "composition", negativeLabel)}
+        </td>
       </>
     );
   };
@@ -611,15 +698,23 @@ function MonthlyTrendTable({
       ) : (
         <>
           {/* 全科目を出すと縦に長いので、表の中でスクロールし見出しの行を上に残す */}
-          <div className="overflow-auto max-h-[75vh] rounded-xl border border-border">
+          <div
+            ref={scrollRef}
+            className="overflow-auto max-h-[75vh] print:!max-h-none rounded-xl border border-border"
+            style={boxMaxH ? { maxHeight: boxMaxH } : undefined}
+          >
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-border [&>th]:sticky [&>th]:top-0 [&>th]:z-20 [&>th]:bg-muted">
                   <th className="text-left px-3 py-2 text-xs font-bold text-muted-foreground sticky left-0 !z-30 bg-muted min-w-[150px]">
                     科目
                   </th>
-                  {monthLabels.map((m) => (
-                    <th key={m} className="text-right px-2 py-2 text-xs font-bold text-muted-foreground min-w-[90px]">
+                  {monthLabels.map((m, idx) => (
+                    <th
+                      key={m}
+                      data-month={idx}
+                      className="text-right px-2 py-2 text-xs font-bold text-muted-foreground min-w-[90px]"
+                    >
                       {m}
                     </th>
                   ))}
@@ -693,11 +788,11 @@ function MonthlyTrendTable({
                             v != null && v < 0 ? "text-destructive" : "text-success"
                           )}
                         >
-                          {monthCell(profit, idx)}
+                          {monthCell(profit, idx, "損失")}
                         </td>
                       );
                     })}
-                    <SummaryCells series={profit} strong />
+                    <SummaryCells series={profit} strong negativeLabel="損失" />
                   </tr>
                 )}
                 {mode === "bs" && (
@@ -953,9 +1048,9 @@ function PhysicalInventory({ clientId }: { clientId: string }) {
                       <Button size="sm" variant="outline" onClick={() => saveRow(idx)} disabled={row.saving}>
                         {row.saving ? <Loader2 className="size-4 animate-spin" /> : "保存"}
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => removeRow(idx)} disabled={row.saving}>
+                      <IconButton unstyled label="この行を削除する" className={buttonVariants({ variant: "ghost", size: "sm" })} onClick={() => removeRow(idx)} disabled={row.saving}>
                         <Trash2 className="size-4 text-destructive" />
-                      </Button>
+                      </IconButton>
                     </div>
                   </td>
                 </tr>
@@ -1277,7 +1372,8 @@ export default function StatementsPage() {
   }, [activeTab, fetchInventory, fiscalYearStart, endDate]);
 
   return (
-    <>
+    // print-ink: 「PDF出力」は画面をそのまま印刷するので、薄い色の文字が紙では読みにくい。印刷のときだけ文字を黒にする
+    <div className="print-ink">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between mb-6 gap-2">
         <div>
@@ -1285,20 +1381,47 @@ export default function StatementsPage() {
             <BarChart3 className="size-6 text-primary" />
             試算表・財務諸表
           </h1>
-          <p className="text-muted-foreground text-sm mt-1">
+          <p className="text-muted-foreground text-sm mt-1 no-print">
             合計残高試算表・貸借対照表・損益計算書・月次推移・棚卸表
+          </p>
+          {/* 印刷ではタブが消えるので、どの表を印刷したかを見出しで残す */}
+          <p className="print-title hidden">
+            {tabConfig.find((t) => t.key === activeTab)?.label}
+            {activeTab === "monthly_trend"
+              ? fiscalYearStart && `（${slash(fiscalYearStart)} 〜 ${slash(fiscalYearEnd)}）`
+              : startDate && endDate && `（${slash(startDate)} 〜 ${slash(endDate)}）`}
           </p>
         </div>
         {activeTab !== "settlement" && (
-          <Button variant="outline" size="sm" onClick={() => printPage()}>
-            <FileText className="size-4" />
-            PDF出力
-          </Button>
+          <div className="flex flex-col items-end gap-1 no-print">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => printPage()}
+              title="いま見えている表を、そのまま印刷・PDFにします"
+            >
+              <FileText className="size-4" />
+              PDF出力
+            </Button>
+            {/* 「PDF出力」は画面の控え。人に渡す・提出する書類を作りたい人が、
+                ここで印刷して体裁に困らないよう、表紙付きの決算書の場所を案内する */}
+            <p className="text-xs text-foreground/80">
+              画面をそのまま印刷します。人に渡す決算書は
+              <button
+                type="button"
+                onClick={() => setActiveTab("settlement")}
+                className="mx-0.5 font-bold text-primary underline underline-offset-2 cursor-pointer"
+              >
+                決算書タブ
+              </button>
+              の「表紙付き決算書を出力」から
+            </p>
+          </div>
         )}
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 mb-6 overflow-x-auto border-b border-border pb-px">
+      <div className="flex items-center gap-1 mb-6 overflow-x-auto border-b border-border pb-px no-print">
         {tabConfig.map((tab) => (
           <button
             key={tab.key}
@@ -1315,8 +1438,8 @@ export default function StatementsPage() {
         ))}
       </div>
 
-      {/* Controls */}
-      <Card className="mb-4 w-fit">
+      {/* Controls。期間の入力欄は印刷に要らない（対象期間は下の行に文字で出る） */}
+      <Card className="mb-4 w-fit no-print">
         <CardContent className="py-2 px-3">
           {/* 期間: 新規仕訳と同じ日付欄（4/1 の打ち込み・年月日の選択）。Enter／←→ で隣の欄へ移れる */}
           <div className="flex flex-wrap items-center gap-2" onKeyDown={handleBarKeyNav}>
@@ -1471,6 +1594,6 @@ export default function StatementsPage() {
             : "対象期間: 読み込み中…"}
         </span>
       </div>
-    </>
+    </div>
   );
 }

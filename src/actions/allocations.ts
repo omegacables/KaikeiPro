@@ -351,6 +351,7 @@ export async function createAllocationJournal(
       description,
       status: "draft",
       source: "manual",
+      metadata: { origin: "allocation" },
       created_by: await currentUserId(supabase),
     },
     lines
@@ -552,6 +553,7 @@ export async function runBatchAllocation(
         description: exclusive && adj.groups.some((g) => !g.exclusive) ? `${desc}（税抜経理分）` : desc,
         status: "draft",
         source: "manual",
+        metadata: { origin: "allocation" },
         created_by: createdBy,
       },
       lines

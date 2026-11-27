@@ -71,6 +71,18 @@ function fromIndex(i: number): string {
 }
 
 /** 年月に n か月を足す（2026-11 + 3 → 2027-02） */
+/**
+ * 摘要から「2月分」「（2026年2月分）」のような月の言葉を外す。
+ * 既存の仕訳から定期仕訳を作るとき、元の仕訳の摘要（「事務所家賃 2月分」）をそのまま名前にすると、
+ * 毎月作る仕訳の名前が「2月分」のままになるため。
+ */
+export function stripMonthWords(text: string): string {
+  return text
+    .replace(/[（(]?\s*(?:(?:令和|平成|R|H)?\s*\d{1,4}\s*年\s*)?\d{1,2}\s*月\s*分\s*[）)]?/g, " ")
+    .replace(/[\s　]+/g, " ")
+    .trim();
+}
+
 export function addMonths(month: string, n: number): string {
   return fromIndex(monthIndex(month) + n);
 }

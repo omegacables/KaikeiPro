@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { formatYen } from "@/lib/wareki";
 import { printPage } from "@/lib/export";
 import { useClientRole } from "@/lib/use-client-role";
+import { useClosingPeriodKey } from "@/lib/use-closing-period";
 import { getBlueReturn, saveBlueReturnDeduction, type BlueReturnView, type BlueDeduction } from "@/actions/blue-return";
 import type { BsLine, WageBreakdown, PartnerAmount, Counterparties } from "@/lib/blue-return";
 
@@ -30,7 +31,11 @@ export default function BlueReturnPage() {
   const { id } = useParams<{ id: string }>();
   const role = useClientRole(id);
   const canWrite = role?.canWrite ?? false;
-  const [year, setYear] = useState<number | undefined>(undefined);
+  const [chosenYear, setYear] = useState<number | undefined>(undefined);
+  // 最初は決算処理の画面と同じく、期末が過ぎたのにまだ締めていない年（多くは前年）で開く。
+  // 無ければこれまでどおり（3月までは前年・4月からは今年）。個人の年度は1月〜12月なので、期首日の年がその年
+  const { periodKey: closingKey, ready } = useClosingPeriodKey(id);
+  const year = chosenYear ?? (closingKey ? Number(closingKey.slice(0, 4)) : undefined);
   const [view, setView] = useState<BlueReturnView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -41,7 +46,9 @@ export default function BlueReturnPage() {
       .then(setView)
       .catch((e) => setError(e instanceof Error ? e.message : "読み込みに失敗しました"));
   };
-  useEffect(() => load(year), [id, year]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (ready) load(year);
+  }, [id, year, ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const choose = async (d: BlueDeduction) => {
     if (!view || d === view.deductionSetting) return;

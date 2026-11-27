@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, MicOff, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDocTheme } from "./thinking";
+import { IconButton } from "@/components/ui/icon-button";
 
 type RingState = "idle" | "listening" | "processing";
 
@@ -260,23 +261,21 @@ export function VoiceInputButton({ onText, disabled }: { onText: (text: string) 
 
   return (
     <>
-      <button
+      <IconButton unstyled label="音声で入力"
         type="button"
         onClick={start}
         disabled={disabled}
         className="shrink-0 size-10 rounded-full border border-border bg-card text-foreground flex items-center justify-center hover:bg-muted/40 disabled:opacity-50"
-        aria-label="音声で入力"
-        title="音声で入力"
       >
         <Mic className="size-5" />
-      </button>
+      </IconButton>
       {open && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-background/80 backdrop-blur-sm px-4" role="dialog" aria-label="音声入力">
           <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-xl text-center">
             <div className="flex justify-end">
-              <button onClick={() => finish(false)} className="text-muted-foreground hover:text-foreground" aria-label="やめる">
+              <IconButton unstyled label="やめる" onClick={() => finish(false)} className="text-muted-foreground hover:text-foreground">
                 <X className="size-5" />
-              </button>
+              </IconButton>
             </div>
             <div className="flex justify-center">
               <VoiceRing state={error ? "idle" : "listening"} level={level} size={200} />

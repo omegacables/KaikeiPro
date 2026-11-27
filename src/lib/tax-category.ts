@@ -95,6 +95,18 @@ export const TAX_CATEGORY_LIST: TaxCategoryInfo[] = [
 /** 税抜経理で輸入の消費税を立てる科目（この科目の行には輸入仕入の税区分だけを付けられる） */
 const INPUT_TAX_ACCOUNT_NAME = /仮払消費税/;
 
+/**
+ * 固定資産（買ったときに消費税の課税仕入れになる資産）の科目名。
+ * 建物・車両・器具備品・ソフトウェアなどを買うのは課税仕入れなので、その行に仕入の税区分を付ける。
+ * 土地は非課税の仕入れで消費税の計算に影響しないので含めない。
+ */
+const FIXED_ASSET_ACCOUNT_NAME = /建物|附属設備|構築物|機械|装置|車両|運搬具|船舶|航空機|工具|器具|備品|ソフトウ[ェエ]ア|一括償却資産|リース資産|特許権|商標権|意匠権|実用新案権|営業権|のれん/;
+
+/** 固定資産の科目か（買った行に仕入の税区分を付けられる） */
+export function isFixedAssetAccount(accountType: string, accountName: string | null | undefined): boolean {
+  return accountType === "assets" && Boolean(accountName) && FIXED_ASSET_ACCOUNT_NAME.test(accountName!);
+}
+
 const BY_CODE = new Map(TAX_CATEGORY_LIST.map((c) => [c.code, c]));
 
 export function taxCategoryInfo(code: string | null | undefined): TaxCategoryInfo | null {
@@ -211,6 +223,9 @@ export function taxCategoriesFor(accountType: string, accountName?: string | nul
   if (accountType === "expenses") return TAX_CATEGORY_LIST.filter((c) => c.side === "purchase");
   if (accountType === "assets" && accountName && INPUT_TAX_ACCOUNT_NAME.test(accountName))
     return TAX_CATEGORY_LIST.filter((c) => c.importTax);
+  // 固定資産を買った行は課税仕入れ（輸入の消費税・貸倒れの区分は使わない）
+  if (isFixedAssetAccount(accountType, accountName))
+    return TAX_CATEGORY_LIST.filter((c) => c.side === "purchase" && !c.importTax && !c.badDebt);
   return [];
 }
 
@@ -231,7 +246,16 @@ const SALES_OUT_OF_SCOPE = /受取配当|保険金|補助金|助成金|還付|�
  * 給料・租税公課などの不課税、支払利息・保険料などの非課税は科目名で判断し、
  * それ以外の費用・収益は標準税率（10%）とする。
  */
-export function defaultTaxCategory(accountType: string, accountName: string): TaxCategoryCode | null {
+export function defaultTaxCategory(
+  accountType: string,
+  accountName: string,
+  /**
+   * 借方か貸方か。固定資産の科目は、買った（借方の）行だけ課税仕入れにする。
+   * 減価償却・売却で減らす貸方の行に付けると、仕入れが減ったことになり消費税の計算が狂う
+   */
+  side?: "debit" | "credit"
+): TaxCategoryCode | null {
+  if (isFixedAssetAccount(accountType, accountName)) return side === "debit" ? "purchase_10" : null;
   if (accountType === "revenue") {
     if (SALES_EXEMPT.test(accountName)) return "sales_exempt";
     if (SALES_OUT_OF_SCOPE.test(accountName)) return "sales_out_of_scope";
@@ -243,4 +267,24 @@ export function defaultTaxCategory(accountType: string, accountName: string): Ta
     return "purchase_10";
   }
   return null;
+}
+
+/**
+ * 行の科目を変えたときの税区分。
+ * 新しい科目の初期値がふつうの「課税10%」で、今の税区分が同じ側（売上・仕入）の課税の区分
+ * （8%軽減・経過措置など）なら、今のものを残す。レシートから読んだ8%を、
+ * 科目を会議費に直しただけで10%に戻してしまわないため。
+ * 新しい科目が非課税・不課税の科目なら、その初期値にする（給料・租税公課など）。
+ */
+export function taxCategoryOnAccountChange(
+  current: string | null | undefined,
+  accountType: string,
+  accountName: string,
+  side?: "debit" | "credit"
+): TaxCategoryCode | null {
+  const def = defaultTaxCategory(accountType, accountName, side);
+  if (def !== "sales_10" && def !== "purchase_10") return def;
+  const cur = taxCategoryInfo(current);
+  if (cur && cur.side === taxCategoryInfo(def)?.side && cur.rate > 0 && !cur.badDebt && !cur.importTax) return cur.code;
+  return def;
 }

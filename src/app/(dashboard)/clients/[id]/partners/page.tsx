@@ -24,10 +24,11 @@ import { createPartner, updatePartner, deletePartner, deleteAllPartners } from "
 import { syncRaqtoPartners, type RaqtoSyncResult } from "@/actions/raqto-sync";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { cn, formatCurrency } from "@/lib/utils";
 import { useData } from "@/lib/use-data";
 import { getPartners } from "@/actions/partners";
+import { IconButton } from "@/components/ui/icon-button";
 
 type PartnerFilter = "all" | "customer" | "supplier";
 type PartnerType = "customer" | "supplier" | "both";
@@ -291,9 +292,9 @@ export default function PartnersPage() {
                 <p className="text-xs text-destructive mt-1">{syncResult.errors.join(", ")}</p>
               )}
             </div>
-            <Button variant="ghost" size="sm" onClick={() => setSyncResult(null)}>
+            <IconButton unstyled label="閉じる" className={buttonVariants({ variant: "ghost", size: "sm" })} onClick={() => setSyncResult(null)}>
               <X className="size-4" />
-            </Button>
+            </IconButton>
           </div>
         </Card>
       )}
@@ -482,16 +483,14 @@ export default function PartnersPage() {
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      title="編集する"
+                    <IconButton unstyled label="編集する"
                       aria-label={`${partner.name} を編集する`}
                       onClick={() => startEditPartner(partner)}
                       className="p-2 rounded text-foreground hover:bg-muted transition-colors"
                     >
                       <Pencil className="size-4" />
-                    </button>
-                    <button
-                      title="削除する"
+                    </IconButton>
+                    <IconButton unstyled label="削除する"
                       aria-label={`${partner.name} を削除する`}
                       onClick={() => handleDeletePartner(partner.id)}
                       disabled={deletingId === partner.id}
@@ -502,7 +501,7 @@ export default function PartnersPage() {
                       ) : (
                         <Trash2 className="size-4" />
                       )}
-                    </button>
+                    </IconButton>
                   </div>
                 </div>
 
@@ -621,22 +620,20 @@ export default function PartnersPage() {
                       )}
                     </td>
                     <td className="px-4 py-3 text-center">
-                      <button
-                        title="編集する"
+                      <IconButton unstyled label="編集する"
                         aria-label={`${partner.name} を編集する`}
                         onClick={(e) => { e.stopPropagation(); startEditPartner(partner); }}
                         className="p-1.5 rounded text-foreground hover:bg-muted transition-colors"
                       >
                         <Pencil className="size-4" />
-                      </button>
-                      <button
-                        title="削除する"
+                      </IconButton>
+                      <IconButton unstyled label="削除する"
                         onClick={(e) => { e.stopPropagation(); handleDeletePartner(partner.id); }}
                         disabled={deletingId === partner.id}
                         className="text-muted-foreground hover:text-destructive transition-colors disabled:opacity-50"
                       >
                         {deletingId === partner.id ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                      </button>
+                      </IconButton>
                     </td>
                   </tr>
                 );

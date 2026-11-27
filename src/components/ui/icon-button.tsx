@@ -11,6 +11,11 @@ interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> 
   /** 処理中は使えないようにし、くるくるを出す */
   busy?: boolean;
   tone?: "default" | "primary" | "destructive";
+  /**
+   * 見た目を className だけで決める（余白・角丸・ホバー色を足さない）。
+   * もともと独自の見た目で作られていたボタンに、見た目を変えずに吹き出しだけ付けるときに使う
+   */
+  unstyled?: boolean;
 }
 
 const toneClass = {
@@ -33,6 +38,7 @@ export function IconButton({
   label,
   busy = false,
   tone = "default",
+  unstyled = false,
   className,
   children,
   disabled,
@@ -63,11 +69,11 @@ export function IconButton({
         onMouseLeave={hide}
         onFocus={show}
         onBlur={hide}
-        className={cn(
-          "p-1.5 rounded transition-colors disabled:opacity-50",
-          toneClass[tone],
-          className
-        )}
+        className={
+          unstyled
+            ? className
+            : cn("p-1.5 rounded transition-colors disabled:opacity-50", toneClass[tone], className)
+        }
         {...rest}
       >
         {busy ? <Loader2 className="size-4 animate-spin" /> : children}

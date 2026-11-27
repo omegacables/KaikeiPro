@@ -19,6 +19,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { parsePayrollGrid, type PayrollDraft } from "@/lib/payroll-import";
 import { decodeText, gridFromText, gridsFromExcel, gridsFromPdf, payrollFileKind } from "@/lib/payroll-file";
 import { importPayrollRecords, transcribePayrollWithAi } from "@/actions/payroll";
+import { IconButton } from "@/components/ui/icon-button";
 
 type Row = PayrollDraft & { key: string; file: string; include: boolean };
 type FileNote = { file: string; message: string; aiFile?: File };
@@ -246,13 +247,12 @@ export function PayrollImport({ clientId, onImported }: { clientId: string; onIm
               AIで読み取る（画像をGoogle Geminiに送ります）
             </Button>
           )}
-          <button
+          <IconButton unstyled label="閉じる"
             onClick={() => setNotes((prev) => prev.filter((x) => x !== n))}
             className="ml-auto text-muted-foreground hover:text-foreground cursor-pointer"
-            aria-label="閉じる"
           >
             <X className="size-4" />
-          </button>
+          </IconButton>
         </div>
       ))}
 

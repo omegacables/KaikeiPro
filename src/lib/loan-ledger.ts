@@ -15,6 +15,8 @@
 
 import { fiscalPeriodContaining, type FiscalPeriodRow } from "@/lib/fiscal";
 import { LOAN_LISTING_RULE, isListed, selectListedRows } from "@/lib/breakdown";
+import type { TaxCategoryCode } from "@/lib/tax-category";
+import { formatCurrency } from "@/lib/utils";
 
 export type LoanDirection = "borrow" | "lend";
 export type LoanEntryType = "borrow" | "advance" | "repay" | "interest" | "adjust";
@@ -107,6 +109,15 @@ export function runningBalances<T extends LedgerEntry>(entries: T[]): RunningBal
 /** 現在残高（全明細を反映した後の残高）。 */
 export function currentBalance(entries: LedgerEntry[]): number {
   return entries.filter(isCountable).reduce((sum, e) => sum + deltaOf(e), 0);
+}
+
+/**
+ * 残高の表記。帳簿にマイナス表記は使わないので、返した額が借りた額を超えて残高が逆転したときは
+ * 「¥50,000 超過」のように正の数と言葉で示す。逆転は借入の記録漏れなどの誤りの合図なので、
+ * 符号で目立たなくするより、言葉で気づかせたい。
+ */
+export function loanBalanceText(balance: number): string {
+  return balance < 0 ? `${formatCurrency(-balance)} 超過` : formatCurrency(balance);
 }
 
 /** 指定日時点の残高（その日を含む）。決算日時点の残高を出すのに使う。 */
@@ -455,7 +466,17 @@ export function directionLabel(direction: LoanDirection): string {
 // 仕訳の借方・貸方（要件3-2 / 3-5）
 // ---------------------------------------------------------------------------
 
-export type JournalLine = { accountId: string; debit: number; credit: number };
+export type JournalLine = {
+  accountId: string;
+  debit: number;
+  credit: number;
+  /** 消費税の区分。利息の行だけに付く（利子は非課税） */
+  taxCategory?: TaxCategoryCode;
+};
+
+/** 利子は消費税が非課税。払う側は非課税仕入、受け取る側は非課税売上 */
+const PAID_INTEREST_TAX: TaxCategoryCode = "purchase_exempt";
+const RECEIVED_INTEREST_TAX: TaxCategoryCode = "sales_exempt";
 
 /**
  * 明細1件を仕訳の借方・貸方に変換する。会計上の対応はここが唯一の定義。
@@ -516,13 +537,17 @@ export function buildJournalLines(params: {
             accountId: need(params.interestAccountId, "「支払利息」科目"),
             debit: paidInterest,
             credit: 0,
+            taxCategory: PAID_INTEREST_TAX,
           },
           { accountId: payment, debit: 0, credit: amount + paidInterest },
         ];
       }
       case "interest":
         // 未払利息を元本に加算する計上（支払済みの利息とは別物）
-        return pair(need(params.interestAccountId, "「支払利息」科目"), ledgerAccountId);
+        return [
+          { accountId: need(params.interestAccountId, "「支払利息」科目"), debit: amount, credit: 0, taxCategory: PAID_INTEREST_TAX },
+          { accountId: ledgerAccountId, debit: 0, credit: amount },
+        ];
     }
   }
 
@@ -532,7 +557,10 @@ export function buildJournalLines(params: {
     case "repay": // 回収
       return pair(need(params.paymentAccountId, "入金先の科目"), ledgerAccountId);
     case "interest": // 認定利息
-      return pair(ledgerAccountId, need(params.interestAccountId, "「受取利息」科目"));
+      return [
+        { accountId: ledgerAccountId, debit: amount, credit: 0 },
+        { accountId: need(params.interestAccountId, "「受取利息」科目"), debit: 0, credit: amount, taxCategory: RECEIVED_INTEREST_TAX },
+      ];
     case "advance":
       throw new Error("立替は借入金台帳のみで使用できます。");
   }

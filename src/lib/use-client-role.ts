@@ -7,23 +7,31 @@
  */
 import { useEffect, useState } from "react";
 import { getMyClientRole, type MyClientRole } from "@/actions/members";
+import { useAuth } from "@/components/providers/auth-provider";
 
+// ログインしている人ごと・顧問先ごとに覚える。顧問先だけで覚えると、ログアウトして別の人
+// （閲覧専用など）でログインし直したとき、前の人の「書き込める」が残って入力の画面が出てしまう
 const cache = new Map<string, Promise<MyClientRole>>();
 
 export function useClientRole(clientId: string | null | undefined): MyClientRole | null {
+  const { user } = useAuth();
+  const userId = user?.id ?? null;
   const [role, setRole] = useState<MyClientRole | null>(null);
   useEffect(() => {
-    if (!clientId) return;
+    if (!clientId || !userId) return;
     let alive = true;
-    let p = cache.get(clientId);
+    const key = `${userId}\u0000${clientId}`;
+    let p = cache.get(key);
     if (!p) {
-      p = getMyClientRole(clientId).catch(() => ({ kind: "none", role: "", canWrite: true, isOwner: false }) as MyClientRole);
-      cache.set(clientId, p);
+      // 読めないときは「書けない」として扱う（入力の画面を出して、保存で初めて止まるより安全）
+      p = getMyClientRole(clientId).catch(() => ({ kind: "none", role: "", canWrite: false, isOwner: false }) as MyClientRole);
+      cache.set(key, p);
     }
+    setRole(null);
     p.then((r) => alive && setRole(r));
     return () => {
       alive = false;
     };
-  }, [clientId]);
+  }, [clientId, userId]);
   return role;
 }

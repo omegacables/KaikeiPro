@@ -22,7 +22,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   getBankAccounts,
@@ -40,6 +40,7 @@ import {
   autoCreateJournalFromBankTransaction,
   autoCreateJournalsFromBankTransactions,
 } from "@/actions/ai-journal";
+import { IconButton } from "@/components/ui/icon-button";
 
 type BankAccountInfo = {
   id: string;
@@ -286,9 +287,9 @@ export default function BankTransactionsPage({
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div className="flex items-center gap-3">
           <Link href={`/clients/${id}`}>
-            <Button variant="ghost" size="sm">
+            <IconButton unstyled label="戻る" className={buttonVariants({ variant: "ghost", size: "sm" })}>
               <ArrowLeft className="size-4" />
-            </Button>
+            </IconButton>
           </Link>
           <Banknote className="size-6 text-primary" />
           <h1 className="text-2xl font-bold text-foreground">口座取引</h1>
@@ -328,9 +329,9 @@ export default function BankTransactionsPage({
               <FileText className="size-5 text-primary" />
               CSVデータ取込
             </h3>
-            <button onClick={() => setShowImportForm(false)} className="text-muted-foreground hover:text-foreground">
+            <IconButton unstyled label="閉じる" onClick={() => setShowImportForm(false)} className="text-muted-foreground hover:text-foreground">
               <X className="size-4" />
-            </button>
+            </IconButton>
           </div>
           <div className="mb-3">
             <label className="text-xs text-muted-foreground font-bold mr-2">対象口座:</label>

@@ -14,6 +14,7 @@
  */
 
 import {
+  isFixedAssetAccount,
   normalizeTaxCategory,
   taxCategoryInfo,
   taxFromGross,
@@ -28,6 +29,8 @@ export const INPUT_TAX_ACCOUNT = /仮払消費税/;
 
 export type TaxBookLine = {
   accountType: string;
+  /** 科目名。固定資産を買った行（資産の科目）を課税仕入れとして数えるのに使う */
+  accountName?: string | null;
   taxCategory: string | null;
   taxRate: number | null;
   debit: number;
@@ -77,11 +80,16 @@ export function taxAmounts(
  * 行の税区分（読み替え後）。収益・費用以外は対象外（undefined）。
  * ただし輸入の消費税の区分は、税抜経理の仮払消費税（資産）の行に付いていても数える
  */
-export function taxCodeOfLine(l: Pick<TaxBookLine, "accountType" | "taxCategory" | "taxRate">):
+export function taxCodeOfLine(l: Pick<TaxBookLine, "accountType" | "taxCategory" | "taxRate"> & { accountName?: string | null }):
   | TaxCategoryCode
   | "none"
   | undefined {
   if (l.accountType === "assets" && taxCategoryInfo(l.taxCategory)?.importTax) return l.taxCategory as TaxCategoryCode;
+  // 固定資産を買った行（車両運搬具・器具備品など）に付けた仕入の税区分は、課税仕入れとして数える
+  if (isFixedAssetAccount(l.accountType, l.accountName)) {
+    const info = taxCategoryInfo(l.taxCategory);
+    return info && info.side === "purchase" && !info.importTax && !info.badDebt ? info.code : undefined;
+  }
   if (l.accountType !== "revenue" && l.accountType !== "expenses") return undefined;
   return normalizeTaxCategory(l.taxCategory, l.accountType as AccountType, l.taxRate) ?? "none";
 }

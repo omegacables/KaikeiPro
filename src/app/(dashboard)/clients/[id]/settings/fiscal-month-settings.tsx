@@ -15,7 +15,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { DateInput } from "@/components/ui/date-input";
-import { handleBarKeyNav } from "@/lib/key-nav";
+import { handleFormNav } from "@/components/ui/form-nav";
 import {
   getFiscalMonthOverview,
   changeFiscalStartMonth,
@@ -240,7 +240,8 @@ export function FiscalMonthSettingsContent({ onOpenDocuments }: { onOpenDocument
           {!editing ? (
             <Button onClick={startEditing}>決算月を変更する</Button>
           ) : (
-            <div className="space-y-5 border-t border-border pt-4">
+            // 決算月 → 決議した日 → メモ → 「変更する」と Enter で進める（間の書類欄はボタンなので飛ばす）
+            <div className="space-y-5 border-t border-border pt-4" onKeyDown={handleFormNav}>
               <div className="flex gap-2 p-3 rounded-lg bg-amber-50 border border-amber-300 text-[15px] text-foreground dark:bg-amber-950/30 dark:border-amber-700">
                 <AlertTriangle className="size-5 shrink-0 text-amber-600 mt-0.5" />
                 <div className="space-y-1">
@@ -258,7 +259,7 @@ export function FiscalMonthSettingsContent({ onOpenDocuments }: { onOpenDocument
                 </div>
               </div>
 
-              <div className="grid sm:grid-cols-2 gap-4" onKeyDown={handleBarKeyNav}>
+              <div className="grid sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[15px] font-medium text-foreground mb-1">新しい決算月</label>
                   <select
@@ -394,7 +395,7 @@ export function FiscalMonthSettingsContent({ onOpenDocuments }: { onOpenDocument
                 <Button variant="outline" onClick={() => setEditing(false)} disabled={saving}>
                   キャンセル
                 </Button>
-                <Button onClick={handleSave} disabled={saving || !changed}>
+                <Button data-form-submit onClick={handleSave} disabled={saving || !changed}>
                   {saving && <Loader2 className="size-4 animate-spin" />}
                   変更する
                 </Button>

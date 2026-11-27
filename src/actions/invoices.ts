@@ -324,6 +324,8 @@ export async function issueInvoiceWithJournal(invoiceId: string): Promise<void> 
       description: `${isPurchase ? "仕入計上" : "売上計上"}: ${partnerName} ${invoice.invoice_number}`,
       status: "confirmed" as const,
       source: "manual" as const,
+      // 仕訳帳で「請求書」から作ったと分かるように（src/lib/journal-source.ts）
+      metadata: { origin: "invoice" },
       created_by: user.id,
     })
     .select()

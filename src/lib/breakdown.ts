@@ -287,6 +287,8 @@ export type MiscSourceLine = {
   registrationNumber: string | null;
   /** 雑益は貸方−借方、雑損失は借方−貸方 */
   amount: number;
+  /** 仕訳のID。同じ仕訳の同じ科目の行は差し引きしてから扱う（売却益を借方・貸方に書く仕訳など） */
+  entryId?: string;
 };
 
 export type MiscRow = {
@@ -319,9 +321,11 @@ export function buildMiscRows(
   let seq = 0;
   for (const l of lines) {
     if (l.kind !== kind) continue;
+    // 相手先が分からない仕訳は束ねないが、同じ仕訳の同じ科目の行は差し引きする。
+    // 固定資産の売却のように同じ科目を借方・貸方に書く仕訳を、別々の雑益として載せないため
     const key = l.counterparty
       ? `${l.accountName}\u0000${l.counterparty}`
-      : `\u0001${seq++}`;
+      : `\u0001${l.entryId ?? `#${seq++}`}\u0000${l.accountName}`;
     const g = groups.get(key);
     if (g) {
       g.amount += l.amount;
@@ -346,7 +350,8 @@ export function buildMiscRows(
     }
   }
 
-  return selectListedRows([...groups.values()], MISC_LISTING_RULE, (r) => ({
+  // 差し引きで 0 になったもの（売却益を借方・貸方の両方に書いた仕訳など）は載せない
+  return selectListedRows([...groups.values()].filter((g) => g.amount !== 0), MISC_LISTING_RULE, (r) => ({
     amount: r.amount,
     mustList: r.isTaxRefund,
   }));

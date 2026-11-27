@@ -28,6 +28,7 @@ import {
 import type { CompanyDocument, CompanyDocType } from "@/types/index";
 import { DateInput } from "@/components/ui/date-input";
 import { handleBarKeyNav } from "@/lib/key-nav";
+import { IconButton } from "@/components/ui/icon-button";
 
 export const docTypeLabel: Record<CompanyDocType, string> = {
   articles: "定款",
@@ -265,10 +266,9 @@ export function CompanyDocumentsPageContent({ hideHeader = false }: { hideHeader
                           )}
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          <button
+                          <IconButton unstyled label="表示・ダウンロード"
                             onClick={() => handleDownload(d)}
                             disabled={isBusy}
-                            title="表示・ダウンロード"
                             className="p-1.5 rounded hover:bg-muted text-primary"
                           >
                             {isBusy ? (
@@ -276,22 +276,20 @@ export function CompanyDocumentsPageContent({ hideHeader = false }: { hideHeader
                             ) : (
                               <Download className="size-4" />
                             )}
-                          </button>
-                          <button
+                          </IconButton>
+                          <IconButton unstyled label="編集する"
                             onClick={() => openEdit(d)}
                             className="p-1.5 rounded hover:bg-muted text-muted-foreground"
-                            title="編集"
                           >
                             <Pencil className="size-4" />
-                          </button>
-                          <button
+                          </IconButton>
+                          <IconButton unstyled label="削除する"
                             onClick={() => handleDelete(d)}
                             disabled={isBusy}
                             className="p-1.5 rounded hover:bg-muted text-destructive"
-                            title="削除"
                           >
                             <Trash2 className="size-4" />
-                          </button>
+                          </IconButton>
                         </div>
                       </div>
                     );
@@ -315,9 +313,9 @@ export function CompanyDocumentsPageContent({ hideHeader = false }: { hideHeader
           >
             <div className="flex flex-wrap items-center justify-between px-5 py-4 border-b border-border gap-2">
               <h2 className="font-bold">{editingId ? "書類を編集" : "書類を追加"}</h2>
-              <button onClick={() => setShowForm(false)} className="p-1 rounded hover:bg-muted">
+              <IconButton unstyled label="閉じる" onClick={() => setShowForm(false)} className="p-1 rounded hover:bg-muted">
                 <X className="size-5" />
-              </button>
+              </IconButton>
             </div>
             <div className="p-5 space-y-4" onKeyDown={handleBarKeyNav}>
               {!editingId && (

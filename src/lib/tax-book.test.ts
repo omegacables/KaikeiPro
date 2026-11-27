@@ -152,3 +152,21 @@ describe("科目別税区分表", () => {
     ]);
   });
 });
+
+describe("固定資産を買った行（課税仕入れ）", () => {
+  it("車両運搬具などの固定資産の行に付けた仕入の税区分は、課税仕入れとして数える", () => {
+    const rows = summarizeByTaxCategory([
+      // 営業用ライトバン 2,400,000＋仮払消費税 240,000（税抜経理）
+      l({ accountType: "assets", accountName: "車両運搬具", taxCategory: "purchase_10", debit: 2_400_000, exclusive: true, recordedTax: 240_000 }),
+      l({ accountType: "expenses", taxCategory: "purchase_10", debit: 50_000, exclusive: true }),
+    ]);
+    expect(rows.map((r) => [r.code, r.count, r.net, r.tax])).toEqual([["purchase_10", 2, 2_450_000, 245_000]]);
+  });
+  it("固定資産でない資産の行（預金など）に税区分が付いていても数えない", () => {
+    const rows = summarizeByTaxCategory([
+      l({ accountType: "assets", accountName: "普通預金", taxCategory: "purchase_10", debit: 1_000 }),
+      l({ accountType: "assets", accountName: "器具備品", taxCategory: null, credit: 150_000 }),
+    ]);
+    expect(rows).toEqual([]);
+  });
+});

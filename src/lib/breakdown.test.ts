@@ -225,3 +225,14 @@ describe("reconcile（試算表との照合）", () => {
     expect(r.accountNames).toEqual(["短期借入金", "長期借入金"]);
   });
 });
+
+describe("buildMiscRows（同じ仕訳の同じ科目）", () => {
+  it("固定資産売却益を借方・貸方の両方に書いた仕訳は差し引き 0 なので載せない", () => {
+    const line = (amount: number, entryId: string, accountName = "固定資産売却益") => ({
+      kind: "gain" as const, accountName, description: "固定資産の売却", counterparty: null, address: null, registrationNumber: null, amount, entryId,
+    });
+    const r = buildMiscRows([line(-110_000, "e1"), line(110_000, "e1"), line(78, "e2", "雑収入")], "gain");
+    expect(r.listed).toEqual([]);
+    expect(r.rest.amount).toBe(78);
+  });
+});

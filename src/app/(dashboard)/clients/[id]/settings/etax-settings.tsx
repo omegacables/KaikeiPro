@@ -10,6 +10,7 @@ import { useParams } from "next/navigation";
 import { FileCheck2, Loader2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { handleFormNav } from "@/components/ui/form-nav";
 import { getClient, updateClient } from "@/actions/clients";
 import { TAX_OFFICES, taxOfficeLabel } from "@/lib/tax-offices";
 
@@ -95,7 +96,8 @@ export function EtaxSettingsContent() {
   const label = "block text-xs font-bold text-muted-foreground mb-1";
 
   return (
-    <Card className="p-5 max-w-2xl">
+    // Enter で次の欄へ、最後の欄からは保存ボタンへ（仕訳入力と同じ操作感）
+    <Card className="p-5 max-w-2xl" onKeyDown={handleFormNav}>
       <div className="flex items-center gap-2 mb-1">
         <FileCheck2 className="size-5 text-primary" />
         <h2 className="font-bold">e-Tax の提出情報</h2>
@@ -180,7 +182,7 @@ export function EtaxSettingsContent() {
         </ul>
       )}
       <div className="mt-4 flex items-center gap-3">
-        <Button onClick={save} disabled={saving || problems.length > 0}>
+        <Button data-form-submit onClick={save} disabled={saving || problems.length > 0}>
           {saving && <Loader2 className="size-4 animate-spin" />}
           保存
         </Button>

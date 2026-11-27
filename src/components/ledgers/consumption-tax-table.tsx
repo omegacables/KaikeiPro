@@ -7,8 +7,23 @@
 
 import { useState } from "react";
 import { cn } from "@/lib/utils";
-import { formatYen } from "@/lib/wareki";
+import { yenParts } from "@/lib/wareki";
 import type { SummaryRow, SummaryTab } from "@/lib/tax-summary-table";
+
+/**
+ * 金額。帳簿にマイナス表記は使わないので、差し引いた結果が逆向きになった区分（対象外売上で、借方に書いた
+ * 売却益のほうが多いときなど）は △ を付けず正の数にして「減らす分」と添える（税区分の表と同じ出し方）
+ */
+function Amount({ n }: { n: number }) {
+  const { text, negative } = yenParts(n);
+  if (!negative) return <>{text}</>;
+  return (
+    <span className="whitespace-nowrap">
+      <span className="mr-1 rounded border border-border px-1 py-0.5 font-sans text-[10px] font-medium text-foreground/80">減らす分</span>
+      {text}
+    </span>
+  );
+}
 
 export function ConsumptionTaxTable({ tabs }: { tabs: SummaryTab[] }) {
   const [rate, setRate] = useState<"10" | "8">("10");
@@ -80,9 +95,9 @@ function Section({ title, rows }: { title: string; rows: SummaryRow[] }) {
                 {r.label}
               </td>
               <td className={td}>{r.cell.count || ""}</td>
-              <td className={td}>{r.cell.count ? formatYen(r.cell.gross) : ""}</td>
-              <td className={td}>{r.cell.count ? formatYen(r.cell.net) : ""}</td>
-              <td className={td}>{r.cell.count ? formatYen(r.cell.tax) : ""}</td>
+              <td className={td}>{r.cell.count ? <Amount n={r.cell.gross} /> : ""}</td>
+              <td className={td}>{r.cell.count ? <Amount n={r.cell.net} /> : ""}</td>
+              <td className={td}>{r.cell.count ? <Amount n={r.cell.tax} /> : ""}</td>
             </tr>
           ))}
         </tbody>

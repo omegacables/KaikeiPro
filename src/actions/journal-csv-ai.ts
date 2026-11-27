@@ -3,18 +3,32 @@
 import { getGeminiModel, callGemini } from "@/lib/gemini";
 import { createServerSupabaseClient } from "@/lib/supabase";
 import { assertClientAccess } from "@/lib/authz";
+import { sanitizeTaxCategory, TAX_CATEGORY_LIST } from "@/lib/tax-category";
+import { groupCsvRows, voucherTotals, type CsvRowEntry, type CsvSide } from "@/lib/journal-csv-group";
 
+const TAX_CODES = TAX_CATEGORY_LIST.map((c) => `  - ${c.code}: ${c.name}`).join("\n");
+
+/** 候補の仕訳の1行 */
+export type JournalCsvLine = {
+  accountCode: string;
+  accountName: string;
+  debit: number;
+  credit: number;
+  /** 税区分のコード（src/lib/tax-category.ts）。表に無い・読めないときは null */
+  taxCategory: string | null;
+};
+
+/** 候補の仕訳1本（伝票番号などで表の何行かをまとめたもの。src/lib/journal-csv-group.ts） */
 export type JournalCsvSuggestion = {
-  rowIdx: number;
+  key: string;
+  /** 表の中で、この仕訳を作った行（0始まり） */
+  rowIdxs: number[];
   date: string;
-  debitAccountCode: string;
-  debitAccountName: string;
-  debitAmount: number;
-  creditAccountCode: string;
-  creditAccountName: string;
-  creditAmount: number;
   description: string;
   confidence: number;
+  lines: JournalCsvLine[];
+  /** 借方の合計と貸方の合計が同じか（合わない仕訳は登録できない） */
+  balanced: boolean;
 };
 
 export type JournalCsvAnalysis = {
@@ -80,36 +94,38 @@ ${headerText}
 ${dataText}
 
 【指示】
-各行は1つの仕訳取引です。次の情報を抽出してください:
-1. 取引日（YYYY-MM-DD形式に正規化、和暦は西暦に変換）
-2. 借方勘定科目コード（debitAccountCode）
-3. 借方金額（debitAmount、正数）
-4. 貸方勘定科目コード（creditAccountCode）
-5. 貸方金額（creditAmount、正数、借方金額と一致させる）
-6. 摘要（description）
-7. 信頼度 0.0〜1.0
+表の**1行ずつ**、その行に書かれている内容を読み取ってください。行をまとめたり、足りない側を補ったりしないこと（まとめるのはシステムが行います）。
+1行の中に、借方だけ・貸方だけ・両方 のどれかがあります。他の会計ソフトの書き出しでは、1本の仕訳が伝票番号の同じ何行かに分かれていることがよくあります。
+1. voucher: 伝票番号・仕訳番号・取引番号など、同じ仕訳の行に共通する番号（無ければ null）
+2. date: 取引日（YYYY-MM-DD。和暦は西暦に。その行に日付が無ければ ""）
+3. debit: その行の借方（無ければ null）… {"accountCode": 科目コード, "amount": 金額, "taxCategory": 税区分コード}
+4. credit: その行の貸方（無ければ null）… 同じ形
+5. description: 摘要
+6. confidence: 0.0〜1.0
 
 【ルール】
 - 入力列の順番・名称はバラバラの可能性があります。AIの判断で正しくマッピングしてください
 - 勘定科目が**名称**で記載されている場合は、上記マスタから最も近い**コード**に変換してください
 - 勘定科目が**コード**で記載されている場合は、マスタに存在するか確認してください
-- 借方金額と貸方金額は同額（複式簿記の原則）
+- 借方と貸方の金額は、その行に書かれているとおりに入れる（同じ額にそろえない）
+- 税区分の列があれば、次のコードに直して taxCategory に入れる（「課税仕入10%」→ purchase_10、「対象外」「不課税」→ 費用なら purchase_out_of_scope・収益なら sales_out_of_scope、「非課税」→ purchase_exempt / sales_exempt など）。税区分の列が無い・空なら null（推測しない）
+${TAX_CODES}
 - 入力が「借方/貸方」を分けず1金額しか持たない場合、摘要や符号から判断し、不明なら confidence を低く設定
 - 解析できない行も rowIdx を保持し、推測値を返す（confidence を低く）
 
 【応答形式（JSONのみ、説明文不要）】
 {
-  "entries": [
+  "rows": [
     {
       "rowIdx": 0,
+      "voucher": "101",
       "date": "2026-05-13",
-      "debitAccountCode": "5210",
-      "debitAmount": 1100,
-      "creditAccountCode": "1010",
-      "creditAmount": 1100,
+      "debit": {"accountCode": "5320", "amount": 1000, "taxCategory": "purchase_10"},
+      "credit": {"accountCode": "1100", "amount": 1100, "taxCategory": null},
       "description": "文房具購入",
       "confidence": 0.9
-    }
+    },
+    { "rowIdx": 1, "voucher": "101", "date": "2026-05-13", "debit": {"accountCode": "1700", "amount": 100, "taxCategory": null}, "credit": null, "description": "文房具購入", "confidence": 0.9 }
   ]
 }
 
@@ -129,68 +145,72 @@ ${dataText}
     throw new Error("AI応答のJSON解析に失敗しました");
   }
 
-  let parsed: { entries?: unknown[] };
+  let parsed: { rows?: unknown[]; entries?: unknown[] };
   try {
     parsed = JSON.parse(jsonMatch[0]);
   } catch {
     throw new Error("AI応答のJSON形式が不正です");
   }
 
-  const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+  const rawRows = Array.isArray(parsed.rows) ? parsed.rows : Array.isArray(parsed.entries) ? parsed.entries : [];
 
   const codeToName = new Map<string, string>();
   for (const a of accounts ?? []) {
     if (a.code) codeToName.set(String(a.code).trim(), a.name);
   }
 
-  const suggestions: JournalCsvSuggestion[] = [];
-  const warnings: string[] = [];
+  const readSide = (v: unknown): CsvSide | null => {
+    if (!v || typeof v !== "object") return null;
+    const o = v as Record<string, unknown>;
+    const accountCode = String(o.accountCode ?? "").trim();
+    const amount = Number(o.amount ?? 0);
+    if (!accountCode || !Number.isFinite(amount) || amount <= 0) return null;
+    return { accountCode, amount, taxCategory: sanitizeTaxCategory(typeof o.taxCategory === "string" ? o.taxCategory : null) };
+  };
 
-  for (const e of entries) {
+  const rows: CsvRowEntry[] = [];
+  for (const e of rawRows) {
     if (!e || typeof e !== "object") continue;
-    const obj = e as Record<string, unknown>;
-    const rowIdx = typeof obj.rowIdx === "number" ? obj.rowIdx : -1;
+    const o = e as Record<string, unknown>;
+    const rowIdx = typeof o.rowIdx === "number" ? o.rowIdx : -1;
     if (rowIdx < 0 || rowIdx >= dataRows.length) continue;
-
-    const date = String(obj.date ?? "").trim();
-    const debitCode = String(obj.debitAccountCode ?? "").trim();
-    const creditCode = String(obj.creditAccountCode ?? "").trim();
-    const debitAmt = Number(obj.debitAmount ?? 0);
-    const creditAmt = Number(obj.creditAmount ?? 0);
-    const description = String(obj.description ?? "").trim();
-    const confidence = typeof obj.confidence === "number" ? obj.confidence : 0.5;
-
-    const debitName = codeToName.get(debitCode) ?? "";
-    const creditName = codeToName.get(creditCode) ?? "";
-
-    if (!debitName) warnings.push(`行${rowIdx + 2}: 借方科目 "${debitCode}" が見つかりません`);
-    if (!creditName) warnings.push(`行${rowIdx + 2}: 貸方科目 "${creditCode}" が見つかりません`);
-    if (!Number.isFinite(debitAmt) || debitAmt <= 0) {
-      warnings.push(`行${rowIdx + 2}: 借方金額が不正です (${debitAmt})`);
-    }
-    if (!Number.isFinite(creditAmt) || creditAmt <= 0) {
-      warnings.push(`行${rowIdx + 2}: 貸方金額が不正です (${creditAmt})`);
-    }
-    if (Math.round(debitAmt) !== Math.round(creditAmt)) {
-      warnings.push(`行${rowIdx + 2}: 借方/貸方が一致しません (借: ${debitAmt} / 貸: ${creditAmt})`);
-    }
-    if (!date.match(/^\d{4}-\d{2}-\d{2}$/)) {
-      warnings.push(`行${rowIdx + 2}: 日付フォーマット不正 (${date})`);
-    }
-
-    suggestions.push({
+    rows.push({
       rowIdx,
-      date,
-      debitAccountCode: debitCode,
-      debitAccountName: debitName,
-      debitAmount: Math.round(debitAmt),
-      creditAccountCode: creditCode,
-      creditAccountName: creditName,
-      creditAmount: Math.round(creditAmt),
-      description,
-      confidence,
+      voucher: o.voucher == null || o.voucher === "" ? null : String(o.voucher),
+      date: String(o.date ?? "").trim(),
+      description: String(o.description ?? "").trim(),
+      confidence: typeof o.confidence === "number" ? o.confidence : 0.5,
+      debit: readSide(o.debit),
+      credit: readSide(o.credit),
     });
   }
+
+  const warnings: string[] = [];
+  const rowLabel = (idxs: number[]) => `行${idxs.map((i) => i + 2).join("・")}`;
+  const suggestions: JournalCsvSuggestion[] = groupCsvRows(rows).map((v) => {
+    const label = rowLabel(v.rowIdxs);
+    const lines: JournalCsvLine[] = v.lines.map((l) => {
+      const accountName = codeToName.get(l.accountCode) ?? "";
+      if (!accountName) warnings.push(`${label}: 科目 "${l.accountCode}" が見つかりません`);
+      return { ...l, accountName };
+    });
+    const t = voucherTotals(v);
+    if (!t.balanced) warnings.push(`${label}: 借方の合計と貸方の合計が合いません（借方 ${t.debit.toLocaleString()} / 貸方 ${t.credit.toLocaleString()}）`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v.date)) warnings.push(`${label}: 日付が読めません (${v.date || "空"})`);
+    return {
+      key: v.rowIdxs.join("-"),
+      rowIdxs: v.rowIdxs,
+      date: v.date,
+      description: v.description,
+      confidence: v.confidence,
+      lines,
+      balanced: t.balanced,
+    };
+  });
+
+  const covered = new Set(rows.map((r) => r.rowIdx));
+  const missing = dataRows.map((_, i) => i).filter((i) => !covered.has(i));
+  if (missing.length) warnings.push(`${rowLabel(missing)}: AIが読み取れませんでした`);
 
   return { suggestions, warnings };
 }

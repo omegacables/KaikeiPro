@@ -10,6 +10,11 @@ import { TAX_CATEGORY_LIST, sanitizeTaxCategory } from "@/lib/tax-category";
 import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { loadEntertainmentContext } from "@/lib/entertainment-db";
 import { isEntertainmentAccount, isEntertainmentKind } from "@/lib/entertainment";
+import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
+import { assignPartnerSubAccounts } from "@/lib/partner-sub-accounts";
+import { findPayableAccountId } from "@/lib/card-payable";
+import { autoJournalNeedsReview } from "@/lib/auto-journal-review";
+import { addMissingWithholding, amountsMatchDocument, pickWithholdingAccount } from "@/lib/withholding";
 
 /**
  * AIに渡す税区分の一覧。
@@ -112,6 +117,7 @@ export async function generateJournalSuggestion(
   const extraOcr = [
     ocrResult.guest_count ? `\n- 人数（レシートの印字）: ${ocrResult.guest_count}名` : "",
     ocrResult.withholding_tax ? `\n- 源泉徴収税額: ${ocrResult.withholding_tax}円` : "",
+    ocrResult.payment_due_date ? `\n- 支払期限: ${ocrResult.payment_due_date}` : "",
     ocrResult.sales_report && sb
       ? `\n- 売上日報（税込）: 現金 ${sb.cash ?? 0} / クレジット ${sb.card ?? 0} / 電子マネー・QR ${sb.e_money ?? 0} / 売掛・その他 ${sb.other ?? 0}（税率10% ${sb.rate10 ?? 0}・軽減8% ${sb.rate8 ?? 0}）`
       : "",
@@ -129,6 +135,16 @@ export async function generateJournalSuggestion(
 - インボイス番号: ${ocrResult.invoice_number ?? "なし"}
 - ${isIssued ? "入金方法" : "支払方法"}: ${receipt.payment_method ?? "不明"}${forexNote}${extraOcr}${learnedHint}`;
 
+  // 受領した書類の貸方（払ったお金の出どころ）。支払期限のある請求書は、まだ払っていない
+  const unpaidBill = isUnpaidBill({ ...ocrResult, document_type: receipt.document_type ?? ocrResult.document_type });
+  const settlementRule = unpaidBill
+    ? unpaidBillRule(ocrResult.payment_due_date as string)
+    : `支払方法に応じた貸方科目を選択:
+   - cash → 現金
+   - card → 未払金
+   - bank_transfer → 普通預金
+   - e_money → 未払金`;
+
   // 受領（経費・仕入側）の仕訳プロンプト
   const receivedPrompt = `あなたは日本の会計仕訳の専門家です。これは「取引先から受領した」証憑です。経費・仕入として仕訳を提案してください。
 
@@ -140,11 +156,7 @@ ${accountList}
 ## ルール
 1. 借方・貸方は必ず均衡させること（合計が一致）
 2. 消費税がある場合は「仮払消費税」科目で税額を分離
-3. 支払方法に応じた貸方科目を選択:
-   - cash → 現金
-   - card → 未払金
-   - bank_transfer → 普通預金
-   - e_money → 未払金
+3. ${settlementRule}
 4. 品目・取引先から適切な費用科目を推定:
    - 文房具・事務用品 → 消耗品費
    - タクシー・交通費 → 旅費交通費
@@ -163,8 +175,12 @@ ${accountList}
    - 贈答（お中元・お歳暮・手土産）→ gift、ゴルフ・旅行の招待 → golf、慶弔・見舞い → condolence、その他の交際費 → other
    - 飲食・交際費以外の行は entertainment_kind も attendees も null
 4-3. 源泉徴収税額がある請求書（士業・デザイナー・講師など個人への報酬）:
-   - 借方 支払報酬（または支払手数料・外注費。科目一覧にある方）に報酬の総額（税込）
-   - 貸方 預り金（源泉所得税）（科目一覧に無ければ 預り金）に源泉徴収税額、残り（差引の支払額）を支払方法の科目に
+   - 借方の科目は**報酬の中身**で選ぶ（科目一覧にあるもの）:
+     税理士・弁護士・社労士など士業への報酬 → 支払報酬
+     チラシ・広告・ホームページなど宣伝のためのデザイン・制作 → 広告宣伝費
+     それ以外の仕事の外注 → 外注費（無ければ 支払報酬）
+   - 借方の額は報酬（消費税はルール2のとおり仮払消費税に分ける）
+   - 貸方 預り金（源泉所得税）（科目一覧に無ければ 預り金）に源泉徴収税額、残り（差引の支払額）をルール3の科目に
 5. 摘要(description)には支払方法を括弧書きで末尾に付ける:
    - cash → （現金）
    - card → （カード）
@@ -174,7 +190,8 @@ ${accountList}
 6. tax_category は次の**一覧の中から必ず選ぶ**こと。一覧に無い語を作らないこと。
    判断できない場合は null にすること（推測で課税取引にしない）。
 ${TAX_CATEGORY_PROMPT}
-   - tax_category を付けるのは**費用・収益の科目の行だけ**。
+   - tax_category を付けるのは**費用・収益の科目の行**と、**固定資産（建物・車両運搬具・器具備品・ソフトウェアなど）を買った借方の行**だけ。
+     固定資産を買うのは課税仕入れなので、その行に仕入の税区分（purchase_10 など）を付ける。
      現金・預金・未払金・仮払消費税の行は必ず null にすること
      （同じ取引を何重にも数えることになるため）
    - tax_rate は小数で書くこと（10% は 0.1、8% は 0.08）
@@ -183,6 +200,9 @@ ${TAX_CATEGORY_PROMPT}
    - 金額は全て円換算後の値を使用すること
    - 摘要に原通貨金額とレートを記載（例: 「$40.98 @150.32」）
    - 海外取引は消費税がかからないため、仮払消費税は計上しない
+8. question（利用者への質問）は、利用者が知っている**事実**だけを聞く: 何に使ったか・誰と何人か・もう払ったか・支払方法・書類の読めない文字。
+   利用者は経理を知らないので、科目・税区分・源泉徴収の要否など経理の判断は聞かない。書類から最も妥当なものに決めること
+   （「この科目で合っていますか？」のような質問はしない）。事実が分かっていて迷いが無ければ null
 
 ## この会社の交際費の決まり
 ${ent.prompt}
@@ -274,6 +294,15 @@ JSONのみ返してください。`;
 
   const suggestion = JSON.parse(jsonMatch[0]) as AiJournalSuggestion;
 
+  // 請求書に源泉徴収税額が書いてあるのに預り金の行が無ければ、差し引いた形に直す（書類に書いてある事実なので聞かない）
+  if (!isIssued && ocrResult.withholding_tax && Array.isArray(suggestion.lines)) {
+    const whAccount = pickWithholdingAccount((accounts ?? []) as { name: string }[]);
+    const fixed = whAccount
+      ? addMissingWithholding(suggestion.lines, ocrResult.withholding_tax, jpyTotal, whAccount.name)
+      : null;
+    if (fixed) suggestion.lines = fixed;
+  }
+
   // 4. レシートに保存
   await supabase
     .from("receipts")
@@ -290,6 +319,19 @@ JSONのみ返してください。`;
 }
 
 /**
+ * この証憑から作った仕訳がもうあれば、その id（無ければ null）。
+ * 1枚の証憑から作る仕訳は1本。「仕訳済を解除」→ 読み取り直し（再OCR）や「仕訳を作成」を押しても、
+ * 2本目を作らないために使う。仕訳を直すときは、仕訳帳の「修正する」から直す。
+ */
+async function existingJournalForReceipt(
+  db: Pick<ReturnType<typeof createAdminSupabaseClient>, "from">,
+  receiptId: string
+): Promise<string | null> {
+  const { data } = await db.from("journal_entries").select("id").eq("receipt_id", receiptId).limit(1).maybeSingle();
+  return (data as { id: string } | null)?.id ?? null;
+}
+
+/**
  * AI提案から仕訳エントリーを自動作成（fire-and-forget用、admin権限）
  */
 async function autoCreateJournalFromSuggestion(
@@ -301,6 +343,14 @@ async function autoCreateJournalFromSuggestion(
 ): Promise<void> {
   console.log(`[ai-journal] autoCreateJournal開始: ${receiptId}, 科目数=${accounts.length}`);
   const admin = createAdminSupabaseClient();
+
+  // 読み取り直し（再OCR）など、この証憑の仕訳がもうあるときは作らない。仕訳はあるので仕訳済に戻す
+  const existing = await existingJournalForReceipt(admin, receiptId);
+  if (existing) {
+    await admin.from("receipts").update({ status: "journalized" as const }).eq("id", receiptId);
+    console.log(`[ai-journal] 仕訳がすでにあるため作らない: receipt=${receiptId}, journal=${existing}`);
+    return;
+  }
 
   // 科目名 → 科目ID を解決
   const accountMap = new Map(
@@ -326,7 +376,8 @@ async function autoCreateJournalFromSuggestion(
   const totalCredit = suggestion.lines.reduce((s, l) => s + (l.credit_amount || 0), 0);
   const balanced = totalDebit > 0 && Math.abs(totalDebit - totalCredit) < 1;
   const ocrTotal = ocr?.amount_jpy ?? ocr?.amount_total ?? null;
-  const amountsReconcile = ocrTotal == null ? true : Math.abs(totalDebit - ocrTotal) < 1;
+  // 源泉徴収のある請求書は「差引請求額＋源泉税＝借方合計」になるので、それも合っているとみなす
+  const amountsReconcile = amountsMatchDocument(totalDebit, ocrTotal, ocr?.withholding_tax);
   // 交際費の飲食で人数が分からないもの、AIが質問を残したものも人手で確かめる
   const entertainmentUnknown = suggestion.lines.some(
     (l) => isEntertainmentAccount(l.account_name) && l.entertainment_kind === "dining" && !l.attendees
@@ -380,6 +431,8 @@ async function autoCreateJournalFromSuggestion(
 
   // 科目と摘要から税区分を補う・直す（給与・利息など、はっきりした決まりのあるもの）
   await classifyEntryLines(admin, [entry.id]).catch((e) => console.error("[ai-journal] 税区分の判別に失敗:", e));
+  // 買掛金の行に、書類の発行元（取引先）の補助科目を付ける。付けないと買掛帳で取引先ごとに見えない
+  await assignPartnerSubAccounts(admin, receipt.client_id, { entryIds: [entry.id] }).catch((e) => console.error("[ai-journal] 補助科目の付与に失敗:", e));
 
   // レシートを仕訳済に更新
   await admin
@@ -413,6 +466,10 @@ export async function approveJournalSuggestion(
 
   const suggestion = receipt.ai_journal_suggestion as AiJournalSuggestion | null;
   if (!suggestion) throw new Error("仕訳提案がありません");
+
+  if (await existingJournalForReceipt(supabase, receiptId)) {
+    throw new Error("この証憑の仕訳はもうあります。直すときは、帳簿閲覧の仕訳帳で「修正する」を押してください。");
+  }
 
   // 2. 科目名→科目IDを解決
   const accountNames = suggestion.lines.map((l) => l.account_name);
@@ -477,6 +534,8 @@ export async function approveJournalSuggestion(
 
   // 科目と摘要から税区分を補う・直す（給与・利息など、はっきりした決まりのあるもの）
   await classifyEntryLines(supabase, [entry.id]).catch((e) => console.error("[ai-journal] 税区分の判別に失敗:", e));
+  // 買掛金の行に、書類の発行元（取引先）の補助科目を付ける
+  await assignPartnerSubAccounts(supabase, receipt.client_id, { entryIds: [entry.id] }).catch((e) => console.error("[ai-journal] 補助科目の付与に失敗:", e));
 
   // 6. レシートを仕訳済に更新
   await supabase
@@ -625,7 +684,7 @@ ${accountList}
 税区分（tax_category）について:
 - 次の一覧の中から必ず選ぶこと。一覧に無い語を作らないこと。判断できない場合は null（推測で課税取引にしない）
 ${TAX_CATEGORY_PROMPT}
-- 付けるのは**費用・収益の科目の行だけ**。現金・預金・未払金・仮払消費税／仮受消費税の行は必ず null
+- 付けるのは**費用・収益の科目の行**と、**固定資産（建物・車両運搬具・器具備品・ソフトウェアなど）を買った借方の行**だけ（固定資産を買うのは課税仕入れ）。現金・預金・未払金・仮払消費税／仮受消費税の行は必ず null
   （同じ取引を何重にも数えることになるため）
 - tax_rate は小数で書くこと（10% は 0.1、8% は 0.08）
 
@@ -681,7 +740,8 @@ JSONのみ返してください。`;
       status: "draft",
       source: "bank",
       created_by: bankAccount.client_id, // システム作成
-      needs_review: true,
+      // 迷い・食い違いがあるときだけ要確認（領収書からの仕訳と同じ考え方）
+      needs_review: autoJournalNeedsReview(suggestion, txn.amount),
     })
     .select()
     .single();
@@ -781,8 +841,10 @@ export async function autoCreateJournalFromCardTransaction(
     card_company: string;
   };
 
-  if (!cardAccount.payable_account_id) {
-    throw new Error("カードに未払金科目が紐付けられていません。設定画面でカードに未払金科目を登録してください。");
+  // 未払金が入っていない古いカードも、会社の「未払金」で進める
+  const payableAccountId = cardAccount.payable_account_id ?? (await findPayableAccountId(admin, cardAccount.client_id));
+  if (!payableAccountId) {
+    throw new Error("この会社に「未払金」の科目が見つかりません。勘定科目管理で「未払金」を有効にしてください。");
   }
 
   // 2. 利用可能な勘定科目一覧を取得
@@ -802,7 +864,7 @@ export async function autoCreateJournalFromCardTransaction(
 
   // 3. 未払金の科目名を取得
   const payableAccount = (accounts ?? []).find(
-    (a: Record<string, unknown>) => a.id === cardAccount.payable_account_id
+    (a: Record<string, unknown>) => a.id === payableAccountId
   );
   const payableName = (payableAccount as Record<string, unknown>)?.name as string ?? "未払金";
 
@@ -853,7 +915,7 @@ ${accountList}
 税区分（tax_category）について:
 - 次の一覧の中から必ず選ぶこと。一覧に無い語を作らないこと。判断できない場合は null（推測で課税取引にしない）
 ${TAX_CATEGORY_PROMPT}
-- 付けるのは**費用・収益の科目の行だけ**。現金・預金・未払金・仮払消費税／仮受消費税の行は必ず null
+- 付けるのは**費用・収益の科目の行**と、**固定資産（建物・車両運搬具・器具備品・ソフトウェアなど）を買った借方の行**だけ（固定資産を買うのは課税仕入れ）。現金・預金・未払金・仮払消費税／仮受消費税の行は必ず null
   （同じ取引を何重にも数えることになるため）
 - tax_rate は小数で書くこと（10% は 0.1、8% は 0.08）
 
@@ -909,7 +971,8 @@ JSONのみ返してください。`;
       status: "draft",
       source: "card",
       created_by: cardAccount.client_id,
-      needs_review: true,
+      // 迷い・食い違いがあるときだけ要確認（領収書からの仕訳と同じ考え方）
+      needs_review: autoJournalNeedsReview(suggestion, txn.amount),
     })
     .select()
     .single();

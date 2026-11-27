@@ -12,6 +12,7 @@
  * 決まり（何を聞くか・表の見分け方）は src/lib/inbox.ts（テストあり）。
  */
 
+import { deleteReceipts } from "./receipts";
 import { getGeminiModel, callGemini, extractJson, INJECTION_GUARD } from "@/lib/gemini";
 import { createServerSupabaseClient, createAdminSupabaseClient } from "@/lib/supabase";
 import { assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
@@ -27,6 +28,7 @@ import { loadEntertainmentContext } from "@/lib/entertainment-db";
 import { isEntertainmentKind, perPersonLimit } from "@/lib/entertainment";
 import { chunk, classifyTable, reviewQuestionFor, statementLinesToTable, type InboxReason, type TableKind } from "@/lib/inbox";
 import { TAX_CATEGORY_LIST, sanitizeTaxCategory } from "@/lib/tax-category";
+import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
 import type { OcrResult } from "@/types/index";
 import type { Json } from "@/types/database";
 
@@ -488,6 +490,34 @@ type AiAnswer = {
 
 const TAX_PROMPT = TAX_CATEGORY_LIST.map((c) => `- ${c.code}: ${c.name}`).join("\n");
 
+const isIsoDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+type Db = Awaited<ReturnType<typeof createServerSupabaseClient>>;
+
+/** 利用者が教えてくれた日付・支払先・金額・支払方法で、証憑の読み取り結果を直す */
+async function applyOcrFix(db: Db, receiptId: string, f: NonNullable<AiAnswer["ocr_fix"]>): Promise<Partial<OcrResult>> {
+  const fix: Partial<OcrResult> = { legibility: "clear" };
+  if (isIsoDate(f.date)) fix.date = f.date;
+  if (f.vendor_name) fix.vendor_name = String(f.vendor_name).slice(0, 100);
+  const amt = Number(f.amount_total);
+  if (Number.isFinite(amt) && amt > 0) fix.amount_total = Math.round(amt);
+  await updateOcrResult(receiptId, fix);
+  const pm = ["cash", "card", "e_money", "bank_transfer"].find((x) => x === f.payment_method);
+  if (pm) await db.from("receipts").update({ payment_method: pm as "cash" }).eq("id", receiptId);
+  return fix;
+}
+
+/** 今の仕訳の行を、そのまま保存し直せる形で読む（日付だけ直すとき用） */
+async function currentJournalLines(db: Db, entryId: string) {
+  const { data, error } = await db
+    .from("journal_entry_lines")
+    .select("account_id, sub_account_id, department_id, debit_amount, credit_amount, tax_category, entertainment_kind, attendees, attendee_note")
+    .eq("journal_entry_id", entryId)
+    .order("sort_order");
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((l) => ({ ...l, debit_amount: Number(l.debit_amount), credit_amount: Number(l.credit_amount) }));
+}
+
 /**
  * 利用者の答えを受け取り、AIが返事をして、必要なら仕訳を直す。
  * 直した結果（貸借・科目・締めた年度）は既存の仕訳の更新処理で確かめる。直せなかったときは理由を返事に足す。
@@ -536,7 +566,11 @@ async function answerInboxItemImpl(itemId: string, text: string): Promise<InboxI
 - ファイル: ${item.fileName ?? receipt?.original_filename ?? "不明"}
 - 書類の種類: ${receipt?.document_type ?? "不明"} / ${receipt?.direction === "issued" ? "自社が発行" : "取引先から受領"}
 - 日付: ${ocr?.date ?? "不明"} / 支払先: ${ocr?.vendor_name ?? "不明"} / 合計（税込）: ${ocr?.amount_jpy ?? ocr?.amount_total ?? "不明"} / 消費税: ${ocr?.tax_amount ?? "不明"}
-- 品目: ${ocr?.items?.join("、") ?? "不明"} / 支払方法: ${receipt?.payment_method ?? ocr?.payment_method ?? "不明"} / 人数の印字: ${ocr?.guest_count ?? "なし"} / 源泉徴収税額: ${ocr?.withholding_tax ?? "なし"}
+- 品目: ${ocr?.items?.join("、") ?? "不明"} / 支払方法: ${receipt?.payment_method ?? ocr?.payment_method ?? "不明"} / 人数の印字: ${ocr?.guest_count ?? "なし"} / 源泉徴収税額: ${ocr?.withholding_tax ?? "なし"} / 支払期限: ${ocr?.payment_due_date ?? "なし"}${
+          ocr && receipt?.direction !== "issued" && isUnpaidBill({ ...ocr, document_type: receipt?.document_type ?? ocr.document_type })
+            ? `\n- ${unpaidBillRule(ocr.payment_due_date as string)}`
+            : ""
+        }
 - 読み取りやすさ: ${ocr?.legibility ?? "不明"}${ocr?.unclear_fields?.length ? `（読みにくい項目: ${ocr.unclear_fields.join("・")}）` : ""}
 
 ## 今の仕訳
@@ -564,7 +598,7 @@ ${context}
 ## 使える勘定科目（この中の名前だけを使う）
 ${accountList.map((a) => `${a.name}（${a.account_categories?.name ?? ""}）`).join("、")}
 
-## 税区分のコード（費用・収益の行だけに付ける。現金・預金・未払金・預り金・仮払消費税の行は null）
+## 税区分のコード（費用・収益の行と、固定資産を買った借方の行に付ける。現金・預金・未払金・預り金・仮払消費税の行は null）
 ${TAX_PROMPT}
 
 ## ${item.kind === "consult" ? "相談の最初の内容" : "AIの最初の質問"}
@@ -587,8 +621,11 @@ ${answer}
   "suggest_delete": false
 }
 決まり:
+- 利用者は経理を知らない。next_question で聞くのは、利用者が知っている事実だけ（何に使ったか・誰と何人か・もう払ったか・支払方法・書類の読めない文字）。科目・税区分・源泉徴収の要否は聞かずに、答えた事実と書類から自分で決めて journal を直す（「この科目で合っていますか？」と聞かない）。options も事実の答え（例:「社内で使う」「取引先に渡す」）にする
+- 請求書に源泉徴収税額があるのに預り金の行が無ければ、聞かずに差し引いた仕訳にする
 - 仕訳を直すときは journal に「直した後の仕訳の全部の行」を入れる（借方の合計＝貸方の合計）。直さないなら null
-- 仕訳がまだ無く（読み取れなかった証憑など）、利用者が日付・金額・支払先を教えてくれたら ocr_fix に入れる（仕訳はシステムが作る）。journal は null
+- 利用者の答えで仕訳の日付・金額・科目・支払方法などが変わるなら、続けて次の質問をする場合でも、この回の journal に直した仕訳を入れる。返事で「承知しました」「直しました」と言った内容は、必ず journal か ocr_fix に入れる（入れないと保存されない）
+- 利用者が日付・金額・支払先・支払方法を教えてくれた・直してくれたら、仕訳があってもなくても ocr_fix に入れる（証憑の読み取り結果も直すため）。仕訳がまだ無ければ（読み取れなかった証憑など）、journal は null にする（仕訳はシステムが作る）
 - 1人当たりの額は、費用の行の額 ÷ 人数（円未満は切り上げ）。取引先などとの飲食で基準額以下なら「${ent.settings.underLimitAccount}」（entertainment_kind は dining_under_limit・人数と相手を入れる）、超えるなら接待交際費（dining）。社内の人だけなら除けない
 - 私的な支出だと分かったら、法人は役員貸付金（または仮払金）、個人事業主は事業主貸にする
 - 重複していると利用者が言ったら suggest_delete を true にし、reply で「下の［重複を削除］ボタンで消せます」と伝える（自分では消さない）
@@ -606,33 +643,42 @@ ${answer}
   let journalEntryId = item.journalEntryId;
   const notes: string[] = [];
 
-  if (ai.journal?.lines?.length && journalEntryId) {
+  const fixDate = isIsoDate(ai.ocr_fix?.date) ? (ai.ocr_fix?.date as string) : null;
+  const aiLines = ai.journal?.lines?.length ? ai.journal.lines : null;
+  // 日付だけ教えてもらい、AIが仕訳を返さなかったとき（次の質問を優先した場合など）も、日付は直す
+  const dateOnly = !aiLines && fixDate != null && fixDate !== journal?.entryDate;
+
+  if (journalEntryId && (aiLines || dateOnly)) {
     try {
       // 補助科目は、同じ科目の今の行のものを引き継ぐ（AIは補助科目を返さない）
       const { data: oldLines } = await db.from("journal_entry_lines").select("account_id, sub_account_id").eq("journal_entry_id", journalEntryId);
       const subByAccount = new Map(
         (oldLines ?? []).filter((o) => o.sub_account_id).map((o) => [o.account_id as string, o.sub_account_id as string])
       );
-      const lines = ai.journal.lines.map((l) => {
-        const accountId = accountIdByName.get(String(l.account_name ?? ""));
-        if (!accountId) throw new Error(`「${l.account_name}」という科目が見つかりません`);
-        return {
-          account_id: accountId,
-          sub_account_id: subByAccount.get(accountId) ?? null,
-          debit_amount: Math.round(Number(l.debit_amount) || 0),
-          credit_amount: Math.round(Number(l.credit_amount) || 0),
-          tax_category: sanitizeTaxCategory(l.tax_category ?? null),
-          entertainment_kind: isEntertainmentKind(l.entertainment_kind) ? l.entertainment_kind : null,
-          attendees: Number.isInteger(l.attendees) && (l.attendees as number) > 0 && (l.attendees as number) <= 10_000 ? (l.attendees as number) : null,
-          attendee_note: typeof l.attendee_note === "string" && l.attendee_note.trim() ? l.attendee_note.trim().slice(0, 500) : null,
-        };
-      });
-      const date = /^\d{4}-\d{2}-\d{2}$/.test(ai.journal.entry_date ?? "") ? (ai.journal.entry_date as string) : journal?.entryDate;
+      const lines = aiLines
+        ? aiLines.map((l) => {
+            const accountId = accountIdByName.get(String(l.account_name ?? ""));
+            if (!accountId) throw new Error(`「${l.account_name}」という科目が見つかりません`);
+            return {
+              account_id: accountId,
+              sub_account_id: subByAccount.get(accountId) ?? null,
+              debit_amount: Math.round(Number(l.debit_amount) || 0),
+              credit_amount: Math.round(Number(l.credit_amount) || 0),
+              tax_category: sanitizeTaxCategory(l.tax_category ?? null),
+              entertainment_kind: isEntertainmentKind(l.entertainment_kind) ? l.entertainment_kind : null,
+              attendees: Number.isInteger(l.attendees) && (l.attendees as number) > 0 && (l.attendees as number) <= 10_000 ? (l.attendees as number) : null,
+              attendee_note: typeof l.attendee_note === "string" && l.attendee_note.trim() ? l.attendee_note.trim().slice(0, 500) : null,
+            };
+          })
+        : await currentJournalLines(db, journalEntryId);
+      const date = (isIsoDate(ai.journal?.entry_date) ? (ai.journal?.entry_date as string) : null) ?? fixDate ?? journal?.entryDate;
       await updateJournalEntryWithLines(
         journalEntryId,
-        { entry_date: date ?? new Date().toISOString().slice(0, 10), description: ai.journal.description ?? journal?.description ?? null, needs_review: !resolved },
+        { entry_date: date ?? new Date().toISOString().slice(0, 10), description: ai.journal?.description ?? journal?.description ?? null, needs_review: !resolved },
         lines
       );
+      if (dateOnly) notes.push(`仕訳の日付を ${date} に直しました。`);
+      if (ai.ocr_fix && item.receiptId) await applyOcrFix(db, item.receiptId, ai.ocr_fix);
     } catch (e) {
       resolved = false;
       notes.push(`（仕訳は直せませんでした: ${e instanceof Error ? e.message : "不明なエラー"}。仕訳一覧から直接直すこともできます）`);
@@ -640,14 +686,7 @@ ${answer}
   } else if (ai.ocr_fix && item.receiptId && !journalEntryId) {
     // 読み取れなかった証憑: 教えてもらった内容で読み取り結果を直し、仕訳を作る
     try {
-      const fix: Partial<OcrResult> = { legibility: "clear" };
-      if (ai.ocr_fix.date && /^\d{4}-\d{2}-\d{2}$/.test(ai.ocr_fix.date)) fix.date = ai.ocr_fix.date;
-      if (ai.ocr_fix.vendor_name) fix.vendor_name = String(ai.ocr_fix.vendor_name).slice(0, 100);
-      const amt = Number(ai.ocr_fix.amount_total);
-      if (Number.isFinite(amt) && amt > 0) fix.amount_total = Math.round(amt);
-      await updateOcrResult(item.receiptId, fix);
-      const pm = ["cash", "card", "e_money", "bank_transfer"].find((x) => x === ai.ocr_fix?.payment_method);
-      if (pm) await db.from("receipts").update({ payment_method: pm as "cash" }).eq("id", item.receiptId);
+      const fix = await applyOcrFix(db, item.receiptId, ai.ocr_fix);
       if (fix.amount_total) {
         await generateJournalSuggestion(item.receiptId, answer);
         const { data: je } = await db.from("journal_entries").select("id").eq("receipt_id", item.receiptId).order("created_at", { ascending: false }).limit(1);
@@ -765,6 +804,26 @@ export async function triageInboxDocument(receiptId: string): Promise<ActionResu
 }
 export async function processInboxReceipt(receiptId: string, fileName: string, memo?: string | null): Promise<ActionResult<InboxReceiptResult[]>> {
   return toResult("読み取り", () => processInboxReceiptImpl(receiptId, fileName, memo));
+}
+/**
+ * 取引の書類ではない（名刺・見積書・関係ない写真など）と見分けた写真・PDF。
+ * 仕訳は作らず、証憑管理で探せるよう日付・相手だけ読み取っておく。
+ * keep=false なら、いま入れたこの証憑を消す（利用者が「消す」を選んだとき）。
+ */
+async function settleInboxNonTransactionImpl(receiptId: string, keep: boolean): Promise<void> {
+  await resolveClientIdForRecord("receipts", receiptId);
+  if (!keep) {
+    await deleteReceipts([receiptId]);
+    return;
+  }
+  // 読み取れなくても証憑は残す（画像はそのまま見られる）
+  await processReceiptOcr(receiptId, null, { noJournal: true }).catch((e) => console.error("[ai-inbox] 取引でない書類の読み取りに失敗:", e));
+}
+export async function settleInboxNonTransaction(receiptId: string, keep: boolean): Promise<ActionResult<null>> {
+  return toResult(keep ? "証憑の保存" : "証憑の削除", async () => {
+    await settleInboxNonTransactionImpl(receiptId, keep);
+    return null;
+  });
 }
 export async function processInboxStatement(
   receiptId: string,

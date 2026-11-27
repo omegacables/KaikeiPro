@@ -5,6 +5,7 @@
  * 計算は src/lib/bad-debt.ts（テストあり）、仕訳の作成は src/actions/bad-debts.ts。
  */
 
+import { confirmClosingPeriod } from "@/lib/closing-period-guard";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -25,6 +26,7 @@ import {
   getAllowanceEntries,
   type BadDebtContext,
 } from "@/actions/bad-debts";
+import { useClosingPeriodKey } from "@/lib/use-closing-period";
 
 const REASONS = [
   "法律上の貸倒れ（破産・会社更生・債権放棄など）",
@@ -41,12 +43,14 @@ const ROLE_LABEL: Record<string, string> = {
 
 export default function BadDebtsPage() {
   const { id } = useParams<{ id: string }>();
-  const [periodKey, setPeriodKey] = useState<string | undefined>(undefined);
+  // 最初は決算処理の画面と同じく、期末が過ぎたのにまだ締めていない期（多くは前期）で開く。前期・翌期で切り替えられる
+  const { periodKey, setPeriodKey, ready } = useClosingPeriodKey(id);
   const [ctx, setCtx] = useState<BadDebtContext | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
+    if (!ready) return;
     let alive = true;
     setCtx(null);
     getBadDebtContext(id, periodKey)
@@ -55,7 +59,7 @@ export default function BadDebtsPage() {
     return () => {
       alive = false;
     };
-  }, [id, periodKey, reloadKey]);
+  }, [id, periodKey, reloadKey, ready]);
 
   return (
     <div className="space-y-6">
@@ -313,7 +317,7 @@ function AllowanceSection({ clientId, ctx, onDone }: { clientId: string; ctx: Ba
   );
   const [deduction, setDeduction] = useState("");
   const [rateMode, setRateMode] = useState<"statutory" | "actual">("statutory");
-  const [industry, setIndustry] = useState("other");
+  const [industry, setIndustry] = useState(ctx.defaultIndustryKey);
   const [actualRate, setActualRate] = useState("");
   const [method, setMethod] = useState<"reversal" | "difference">("reversal");
   const [existing, setExisting] = useState<{ id: string; entry_date: string; description: string | null }[]>([]);
@@ -337,6 +341,7 @@ function AllowanceSection({ clientId, ctx, onDone }: { clientId: string; ctx: Ba
   );
 
   const submit = async () => {
+    if (!(await confirmClosingPeriod(clientId, ctx.period.startDate, ctx.period.endDate))) return;
     const warn = existing.length > 0 ? `\nこの期間にはすでに貸倒引当金の仕訳が${existing.length}件あります。` : "";
     if (!confirm(`期末日（${ctx.period.endDate}）で貸倒引当金の仕訳を作成します。${warn}\nよろしいですか？`)) return;
     setSaving(true);

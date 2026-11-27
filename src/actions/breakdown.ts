@@ -10,6 +10,8 @@
 import { createServerSupabaseClient } from "@/lib/supabase";
 import { assertClientAccess } from "@/lib/authz";
 import { fetchAllRows } from "@/lib/fetch-all";
+import { draftItemsFromBooks, type SubBalance } from "@/lib/breakdown-draft";
+import { suggestPartnerFromDescription } from "@/lib/partner-sub-accounts";
 import {
   currentFiscalStartYear,
   resolveFiscalPeriodByKey,
@@ -241,6 +243,7 @@ async function buildLoanForm(
 
 type MiscLineRow = {
   account_id: string;
+  journal_entry_id: string;
   debit_amount: number;
   credit_amount: number;
   journal_entries: {
@@ -269,7 +272,7 @@ async function buildMiscForm(
           supabase
             .from("journal_entry_lines")
             .select(
-              "account_id, debit_amount, credit_amount, journal_entries!inner ( client_id, entry_date, description, metadata, receipt_id )"
+              "account_id, journal_entry_id, debit_amount, credit_amount, journal_entries!inner ( client_id, entry_date, description, metadata, receipt_id )"
             )
             .in("account_id", [...accountById.keys()])
             .eq("journal_entries.client_id", clientId)
@@ -336,6 +339,7 @@ async function buildMiscForm(
         kind === "gain"
           ? l.credit_amount - l.debit_amount
           : l.debit_amount - l.credit_amount,
+      entryId: l.journal_entry_id,
     };
   });
 
@@ -761,4 +765,113 @@ export async function draftDepositsFromBankAccounts(clientId: string, periodKey:
       sortOrder: idx,
     };
   });
+}
+
+/**
+ * 帳簿から内訳書の下書きを作る（保存はしない。画面で確かめてから保存してもらう）。
+ * 科目の期末残高（損益の科目は当期の額）と、取引先ごとの補助科目の残高から、相手先ごとの行にする。
+ * 補助科目に分かれていない残りは「相手先なし」の1行。合計は試算表の科目残高と同じになる。
+ */
+export async function draftBreakdownItemsFromBooks(
+  clientId: string,
+  periodKey: string,
+  formKey: string
+): Promise<BreakdownItem[]> {
+  await assertClientAccess(clientId);
+  const spec = findItemFormSpec(formKey);
+  if (!spec?.isTargetAccount) return [];
+  const period = await loadPeriod(clientId, periodKey);
+  const balances = await loadBalances(clientId, period);
+  const targets = balances.filter((a) => spec.isTargetAccount!(a) && a.currentBalance !== 0);
+  if (targets.length === 0) return [];
+  const isPl = new Map(targets.map((a) => [a.id, a.category === "revenue" || a.category === "expense"]));
+
+  // 補助科目の付いた行（要確認の仕訳は試算表と同じく入れない）
+  type Line = {
+    account_id: string;
+    debit_amount: number;
+    credit_amount: number;
+    sub_account_id: string;
+    journal_entries: { entry_date: string };
+    sub_accounts: {
+      name: string;
+      business_partners: { id: string; name: string; address: string | null; invoice_registration_number: string | null } | null;
+    } | null;
+  };
+  const supabase = await createServerSupabaseClient();
+  const lines = await fetchAllRows<Line>((from, to) =>
+    supabase
+      .from("journal_entry_lines")
+      .select(
+        "account_id, debit_amount, credit_amount, sub_account_id, journal_entries!inner ( client_id, entry_date, needs_review ), sub_accounts:sub_account_id ( name, business_partners:partner_id ( id, name, address, invoice_registration_number ) )"
+      )
+      .eq("journal_entries.client_id", clientId)
+      .eq("journal_entries.needs_review", false)
+      .lte("journal_entries.entry_date", period.endDate)
+      .in("account_id", targets.map((a) => a.id))
+      .not("sub_account_id", "is", null)
+      .range(from, to) as unknown as PromiseLike<{ data: Line[] | null; error: { message: string } | null }>
+  );
+
+  const bySub = new Map<string, SubBalance>();
+  for (const l of lines) {
+    // 損益の科目は当期の分だけ（貸借の科目は期首からの繰越を含めた期末残高）
+    if (isPl.get(l.account_id) && l.journal_entries.entry_date < period.startDate) continue;
+    const key = `${l.account_id}\u0000${l.sub_account_id}`;
+    const p = l.sub_accounts?.business_partners ?? null;
+    const cur =
+      bySub.get(key) ??
+      ({
+        accountId: l.account_id,
+        subAccountId: l.sub_account_id,
+        subAccountName: l.sub_accounts?.name ?? "",
+        partner: p ? { id: p.id, name: p.name, address: p.address, registrationNumber: p.invoice_registration_number } : null,
+        amount: 0,
+      } satisfies SubBalance);
+    cur.amount += (Number(l.debit_amount) || 0) - (Number(l.credit_amount) || 0);
+    bySub.set(key, cur);
+  }
+
+  // 補助科目の無い損益の科目（地代家賃など）は、仕訳の摘要に書かれた取引先名から相手先を決める。
+  // 相手先の欄がある様式だけ（⑬売上高は事業所ごとの表なので取引先では分けない）
+  const hasPartnerField = spec.sections.some((sec) => sec.key === "main" && sec.fields.some((f) => f.type === "partner"));
+  const plWithoutSubs = targets.filter((a) => isPl.get(a.id) && ![...bySub.values()].some((b) => b.accountId === a.id));
+  if (hasPartnerField && plWithoutSubs.length > 0) {
+    const { data: partnerRows } = await supabase
+      .from("business_partners")
+      .select("id, name, aliases, address, invoice_registration_number")
+      .eq("client_id", clientId);
+    const partners = (partnerRows ?? []) as { id: string; name: string; aliases: string[] | null; address: string | null; invoice_registration_number: string | null }[];
+    type PlLine = { account_id: string; debit_amount: number; credit_amount: number; journal_entries: { description: string | null } };
+    const plLines = await fetchAllRows<PlLine>((from, to) =>
+      supabase
+        .from("journal_entry_lines")
+        .select("account_id, debit_amount, credit_amount, journal_entries!inner ( client_id, entry_date, needs_review, description )")
+        .eq("journal_entries.client_id", clientId)
+        .eq("journal_entries.needs_review", false)
+        .gte("journal_entries.entry_date", period.startDate)
+        .lte("journal_entries.entry_date", period.endDate)
+        .in("account_id", plWithoutSubs.map((a) => a.id))
+        .range(from, to) as unknown as PromiseLike<{ data: PlLine[] | null; error: { message: string } | null }>
+    );
+    for (const l of plLines) {
+      const hit = suggestPartnerFromDescription(l.journal_entries.description, partners);
+      if (!hit) continue;
+      const p = partners.find((x) => x.id === hit.id)!;
+      const key = `${l.account_id}\u0000partner:${p.id}`;
+      const cur =
+        bySub.get(key) ??
+        ({
+          accountId: l.account_id,
+          subAccountId: `partner:${p.id}`,
+          subAccountName: p.name,
+          partner: { id: p.id, name: p.name, address: p.address, registrationNumber: p.invoice_registration_number },
+          amount: 0,
+        } satisfies SubBalance);
+      cur.amount += (Number(l.debit_amount) || 0) - (Number(l.credit_amount) || 0);
+      bySub.set(key, cur);
+    }
+  }
+
+  return draftItemsFromBooks(spec, balances, [...bySub.values()], () => crypto.randomUUID());
 }

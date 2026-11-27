@@ -216,3 +216,15 @@ export function breakdownLedger<R extends { debit: number; credit: number; needs
   }
   return [...map.values()].sort((a, b) => Math.abs(b.net) - Math.abs(a.net) || b.count - a.count);
 }
+
+/**
+ * 仕訳帳の1件が、その科目を使っているか。
+ * 複合仕訳では借方・貸方の科目名が「長期借入金・支払利息」のようにつながるので、
+ * つないだ名前ではなく行ごとの科目名で比べる。
+ */
+export function journalUsesAccount(
+  row: { lines: { debitAccount: string; creditAccount: string }[] },
+  accountName: string,
+): boolean {
+  return row.lines.some((l) => l.debitAccount === accountName || l.creditAccount === accountName);
+}

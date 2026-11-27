@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, memo } from "react";
+import { useState, useCallback, useRef, memo } from "react";
 
 interface AmountInputProps {
   /** 3桁区切りを含まない数値文字列。空文字は未入力 */
@@ -91,21 +91,38 @@ export const AmountInput = memo(function AmountInput({
   // 読み取れなかった打ち込み。null なら確定値を表示している
   const [draft, setDraft] = useState<string | null>(null);
 
-  const display = draft ?? (editing ? value : formatAmount(value));
+  // 日本語入力（IME）で変換中の文字。変換中に欄の中身を書き換えると、
+  // 打っている途中の「１」が確定し、さらにもう一度入って「11…」になる
+  const composingRef = useRef(false);
+  const [composingText, setComposingText] = useState<string | null>(null);
 
-  const handleChange = useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const parsed = parseAmountInput(e.target.value, allowDecimal);
+  const display = composingText ?? draft ?? (editing ? value : formatAmount(value));
+
+  const commit = useCallback(
+    (raw: string) => {
+      const parsed = parseAmountInput(raw, allowDecimal);
       if (parsed === null) {
         // 打った内容を残して知らせる。消してしまうと打ち直しになるうえ、
         // 何が起きたのか分からない
-        setDraft(e.target.value);
+        setDraft(raw);
         return;
       }
       setDraft(null);
       onChange(parsed);
     },
     [onChange, allowDecimal]
+  );
+
+  const handleChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      // 変換中は打ったまま見せるだけにし、確定してから金額として読む
+      if (composingRef.current || (e.nativeEvent as InputEvent).isComposing) {
+        setComposingText(e.target.value);
+        return;
+      }
+      commit(e.target.value);
+    },
+    [commit]
   );
 
   const handleKeyDown = useCallback(
@@ -139,6 +156,16 @@ export const AmountInput = memo(function AmountInput({
       placeholder={placeholder}
       disabled={disabled}
       onChange={handleChange}
+      onCompositionStart={(e) => {
+        composingRef.current = true;
+        setComposingText(e.currentTarget.value);
+      }}
+      onCompositionEnd={(e) => {
+        composingRef.current = false;
+        setComposingText(null);
+        // 確定した文字（全角でも可）を半角の金額として読む
+        commit(e.currentTarget.value);
+      }}
       onKeyDown={handleKeyDown}
       onFocus={(e) => {
         setEditing(true);

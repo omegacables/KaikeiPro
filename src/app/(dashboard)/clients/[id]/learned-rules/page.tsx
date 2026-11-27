@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useData } from "@/lib/use-data";
 import { listLearnedRules, deleteLearnedRule } from "@/actions/learned-rules";
+import { IconButton } from "@/components/ui/icon-button";
 
 const DIRECTION_LABELS: Record<string, string> = {
   received: "受領（経費・仕入）",
@@ -98,18 +99,17 @@ export default function LearnedRulesPage() {
                       <td className="px-3 py-2.5 text-xs text-muted-foreground">{r.taxCategory ?? "—"}</td>
                       <td className="px-3 py-2.5 text-right font-mono text-xs">{r.usageCount}回</td>
                       <td className="px-3 py-2.5 text-right">
-                        <button
+                        <IconButton unstyled label="削除する"
                           onClick={() => handleDelete(r.id)}
                           disabled={deletingId === r.id}
                           className="text-destructive hover:text-destructive/80 disabled:opacity-50"
-                          title="削除"
                         >
                           {deletingId === r.id ? (
                             <Loader2 className="size-4 animate-spin" />
                           ) : (
                             <Trash2 className="size-4" />
                           )}
-                        </button>
+                        </IconButton>
                       </td>
                     </tr>
                   ))}

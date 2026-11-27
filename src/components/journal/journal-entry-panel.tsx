@@ -6,6 +6,7 @@
  * 各行の勘定科目・補助科目・税区分・税率・金額と、取引先・品目明細を表示し、その場で修正できる。
  */
 
+import { journalSourceLabel } from "@/lib/journal-source";
 import { useCallback, useEffect, useState } from "react";
 import { X, Pen, Plus, Trash2, Loader2, Check, AlertTriangle, ImageIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,17 +15,20 @@ import { AccountLookup, type AccountOption } from "@/components/ui/account-looku
 import { AmountInput } from "@/components/ui/amount-input";
 import { DateInput } from "@/components/ui/date-input";
 import { SubAccountInput, TaxCategorySelect, EMPTY_SUB, type LineSub } from "@/components/journal/line-fields";
-import { getJournalEntry, updateJournalEntryWithLines } from "@/actions/journals";
+import { getJournalEntry, updateJournalEntryWithLines, confirmJournalEntry } from "@/actions/journals";
 import { getJournalEntryDetail, type JournalEntryDetail } from "@/actions/ledgers";
+import { getLockedPeriods } from "@/actions/closing";
+import { lockedEntryMessage, type LockedPeriod } from "@/lib/locked-period";
 import { ensureSubAccounts, type SubAccount } from "@/actions/sub-accounts";
 import { getJournalPatterns } from "@/actions/journal-patterns";
 import { associateAccountIds, suggestEntries, type JournalPattern, type EntrySuggestion, type LineFill } from "@/lib/journal-association";
 import { PartnerInput } from "@/components/ui/partner-input";
-import { defaultTaxCategory, taxCategoryInfo } from "@/lib/tax-category";
+import { defaultTaxCategory, taxCategoryInfo, taxCategoryOnAccountChange } from "@/lib/tax-category";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import { TaxBadge } from "@/components/journal/tax-badge";
 import { useClientRole } from "@/lib/use-client-role";
 import { handleBarKeyNav } from "@/lib/key-nav";
+import { IconButton } from "@/components/ui/icon-button";
 
 type EntryLine = {
   accountId: string;
@@ -40,20 +44,10 @@ type Entry = {
   date: string;
   description: string;
   needsReview: boolean;
+  /** 自動で作られ、まだ人が「登録する」を押していない仕訳 */
+  isDraft: boolean;
   receiptId: string | null;
   lines: EntryLine[];
-};
-
-const SOURCE_LABEL: Record<string, string> = {
-  manual: "手入力",
-  ai: "AI",
-  import: "取込",
-  raqto: "Raqto受発注",
-  bank: "銀行",
-  card: "カード",
-  payment: "入金消込",
-  closing: "決算",
-  recurring: "定期仕訳",
 };
 
 export function JournalEntryPanel({
@@ -79,6 +73,7 @@ export function JournalEntryPanel({
 }) {
   const [entry, setEntry] = useState<Entry | null>(null);
   const [source, setSource] = useState<string>("");
+  const [metadata, setMetadata] = useState<unknown>(null);
   const [detail, setDetail] = useState<JournalEntryDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -87,6 +82,11 @@ export function JournalEntryPanel({
   // 連想の元になる過去の仕訳の組み合わせ（修正を始めたときに読み込む）
   const [patterns, setPatterns] = useState<JournalPattern[] | null>(null);
   const role = useClientRole(clientId);
+  // 締めた会計年度（その年度の仕訳には修正のボタンを出さない）
+  const [lockedPeriods, setLockedPeriods] = useState<LockedPeriod[]>([]);
+  useEffect(() => {
+    getLockedPeriods(clientId).then(setLockedPeriods).catch(() => {});
+  }, [clientId]);
 
   const subName = (id: string | null) => (id ? subAccounts.find((s) => s.id === id)?.name ?? "" : "");
 
@@ -103,7 +103,9 @@ export function JournalEntryPanel({
           entry_date: string;
           description: string | null;
           needs_review: boolean | null;
+          status: string | null;
           source: string | null;
+          metadata: unknown;
           receipt_id: string | null;
           journal_entry_lines: {
             account_id: string;
@@ -116,12 +118,14 @@ export function JournalEntryPanel({
           }[];
         };
         setSource(raw.source ?? "");
+        setMetadata(raw.metadata ?? null);
         setDetail(d);
         setEntry({
           id: raw.id,
           date: raw.entry_date,
           description: raw.description ?? "",
           needsReview: Boolean(raw.needs_review),
+          isDraft: raw.status === "draft",
           receiptId: raw.receipt_id,
           lines: [...(raw.journal_entry_lines ?? [])]
             .sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0))
@@ -154,12 +158,17 @@ export function JournalEntryPanel({
   };
   const setLine = (i: number, patch: Partial<EntryLine>) =>
     setDraft((d) => d && { ...d, lines: d.lines.map((l, idx) => (idx === i ? { ...l, ...patch } : l)) });
+  // 科目を変えたら、補助科目は外し、税区分はその科目の初期値にする（8%軽減などの課税の区分は残す。
+  // 打ち直しの途中で科目が空になる間も、税区分は消さない）
   const setLineAccount = (i: number, accountId: string) => {
     const acc = account(accountId);
-    setLine(i, {
-      accountId,
-      sub: EMPTY_SUB,
-      tax: acc ? defaultTaxCategory(acc.categoryType, acc.name) ?? "" : "",
+    setDraft((d) => d && {
+      ...d,
+      lines: d.lines.map((l, idx) =>
+        idx === i
+          ? { ...l, accountId, sub: EMPTY_SUB, tax: acc ? taxCategoryOnAccountChange(l.tax, acc.categoryType, acc.name) ?? "" : l.tax }
+          : l
+      ),
     });
   };
 
@@ -214,6 +223,20 @@ export function JournalEntryPanel({
   const totalC = draft?.lines.reduce((s, l) => s + num(l.credit), 0) ?? 0;
   const balanced = totalD > 0 && totalD === totalC;
 
+  const confirmAsIs = async () => {
+    if (!entry) return;
+    setSaving(true);
+    try {
+      await confirmJournalEntry(entry.id);
+      onSaved();
+      onClose();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "登録に失敗しました");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const save = async () => {
     if (!draft) return;
     setSaving(true);
@@ -224,7 +247,7 @@ export function JournalEntryPanel({
       );
       await updateJournalEntryWithLines(
         draft.id,
-        { entry_date: draft.date, description: draft.description },
+        { entry_date: draft.date, description: draft.description, ...(entry?.isDraft ? { status: "confirmed" as const } : {}) },
         draft.lines.map((l, i) => ({
           account_id: l.accountId,
           debit_amount: num(l.debit),
@@ -251,20 +274,36 @@ export function JournalEntryPanel({
         <div className="sticky top-0 z-10 bg-card border-b border-border px-5 py-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-lg font-bold">{editing ? "仕訳の修正" : "仕訳の詳細"}</h3>
           <div className="flex items-center gap-3">
-            {entry && !editing && role?.canWrite !== false && (
-              <Button size="sm" variant="outline" onClick={startEdit}>
-                <Pen className="size-3.5" />
-                修正する
-              </Button>
+            {entry && !editing && role?.canWrite !== false && !lockedEntryMessage(entry.date, lockedPeriods) && (
+              <>
+                <Button size="sm" variant="outline" onClick={startEdit}>
+                  <Pen className="size-3.5" />
+                  修正する
+                </Button>
+                {/* 自動で作られた下書き・要確認の仕訳は、中身を見て問題なければ直さずに1回で確定できる
+                    （「修正する」→「保存する」の2回押しは、経理を知らない人には分かりにくい） */}
+                {(entry.isDraft || entry.needsReview) && (
+                  <Button size="sm" onClick={confirmAsIs} disabled={saving}>
+                    {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+                    {entry.needsReview ? "この内容で確定" : "登録する"}
+                  </Button>
+                )}
+              </>
             )}
-            <button onClick={onClose} className="text-muted-foreground hover:text-foreground" title="閉じる">
+            <IconButton unstyled label="閉じる" onClick={onClose} className="text-muted-foreground hover:text-foreground">
               <X className="size-5" />
-            </button>
+            </IconButton>
           </div>
         </div>
 
         <div className="px-5 py-5 space-y-5">
           {error && <p className="text-sm text-destructive">{error}</p>}
+          {entry && !editing && lockedEntryMessage(entry.date, lockedPeriods) && (
+            <div className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">
+              <AlertTriangle className="size-4 mt-0.5 shrink-0" />
+              <span>{lockedEntryMessage(entry.date, lockedPeriods)}</span>
+            </div>
+          )}
           {!entry && !error && (
             <div className="flex items-center justify-center py-12 text-muted-foreground">
               <Loader2 className="size-5 animate-spin mr-2" />
@@ -278,7 +317,8 @@ export function JournalEntryPanel({
                 <Info label="日付">{formatDate(entry.date)}</Info>
                 <Info label="作成元">
                   <span className="inline-flex items-center gap-2">
-                    {SOURCE_LABEL[source] ?? (source || "-")}
+                    {journalSourceLabel(source, metadata)}
+                    {entry.isDraft && <Badge variant="info">下書き</Badge>}
                     {entry.needsReview && <Badge variant="warning">要確認</Badge>}
                   </span>
                 </Info>
@@ -437,13 +477,12 @@ export function JournalEntryPanel({
                           <AccountLookup accounts={accounts} value={l.accountId} onChange={(v) => setLineAccount(i, v)} associate={associate} />
                         </div>
                         {draft.lines.length > 1 && (
-                          <button
+                          <IconButton unstyled label="この行を削除する"
                             onClick={() => setDraft({ ...draft, lines: draft.lines.filter((_, idx) => idx !== i) })}
                             className="text-destructive mt-2 shrink-0"
-                            title="この行を削除"
                           >
                             <Trash2 className="size-4" />
-                          </button>
+                          </IconButton>
                         )}
                       </div>
                       {l.accountId && (
@@ -488,16 +527,18 @@ export function JournalEntryPanel({
                   借方と貸方の合計を一致させてください。
                 </p>
               )}
-              {entry?.needsReview && (
+              {entry?.isDraft ? (
+                <p className="text-xs text-muted-foreground">「登録する」を押すと、下書きから「確認済」になります。</p>
+              ) : entry?.needsReview ? (
                 <p className="text-xs text-muted-foreground">保存すると「要確認」が外れ、試算表などの集計に入ります。</p>
-              )}
+              ) : null}
               <div className="flex gap-2 justify-end">
                 <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
                   やめる
                 </Button>
                 <Button size="sm" onClick={save} disabled={saving || !balanced}>
                   {saving ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
-                  保存する
+                  {entry?.isDraft ? "登録する" : "保存する"}
                 </Button>
               </div>
             </div>

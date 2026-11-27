@@ -25,6 +25,7 @@ import { INBOX_REASON_LABELS } from "@/lib/inbox";
 import { AiOrb, AiWorkingLine, useDocTheme } from "./thinking";
 import { unwrap } from "./unwrap";
 import { VoiceInputButton } from "./voice-input";
+import { IconButton } from "@/components/ui/icon-button";
 
 export function InboxChat({
   clientId,
@@ -32,8 +33,11 @@ export function InboxChat({
   canWrite,
   onClose,
   onChanged,
+  portal = false,
 }: {
   clientId: string;
+  /** 顧問先ポータルから開いたとき（事務所用の画面へのリンクを出さない） */
+  portal?: boolean;
   /** null は相談（証憑を指定しない） */
   itemId: string | null;
   canWrite: boolean;
@@ -148,9 +152,9 @@ export function InboxChat({
               {isConsult ? "経理の疑問を、この会社の決まりに沿って答えます" : `${detail ? INBOX_REASON_LABELS[detail.reason] : ""}${detail?.fileName ? `・${detail.fileName}` : ""}`}
             </p>
           </div>
-          <button onClick={onClose} disabled={sending} className="text-muted-foreground hover:text-foreground disabled:opacity-40" aria-label="閉じる">
+          <IconButton unstyled label="閉じる" onClick={onClose} disabled={sending} className="text-muted-foreground hover:text-foreground disabled:opacity-40">
             <X className="size-5" />
-          </button>
+          </IconButton>
         </div>
 
         <div ref={listRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
@@ -285,10 +289,12 @@ export function InboxChat({
                 </button>
               )}
               {!open && <span className="text-sm font-bold text-success">確認済みです</span>}
-              <a href={`/clients/${clientId}/documents`} className="ml-auto inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline">
-                証憑管理で見る
-                <ExternalLink className="size-3.5" />
-              </a>
+              {!portal && (
+                <a href={`/clients/${clientId}/documents`} className="ml-auto inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline">
+                  証憑管理で見る
+                  <ExternalLink className="size-3.5" />
+                </a>
+              )}
             </div>
           )}
 
@@ -312,17 +318,16 @@ export function InboxChat({
                   className="min-h-11 flex-1 resize-none bg-transparent px-2 py-1.5 text-[15px] text-foreground outline-none placeholder:text-muted-foreground"
                 />
                 <VoiceInputButton disabled={sending} onText={(t) => setText((prev) => (prev ? `${prev} ${t}` : t))} />
-                <button
+                <IconButton unstyled label="送信する"
                   onClick={() => send(text)}
                   disabled={sending || !text.trim()}
                   className={cn(
                     "shrink-0 size-10 rounded-full flex items-center justify-center",
                     text.trim() && !sending ? "bg-primary text-primary-foreground" : "bg-muted/50 text-muted-foreground"
                   )}
-                  aria-label="送信"
                 >
                   {sending ? <Loader2 className="size-5 animate-spin" /> : <Send className="size-5" />}
-                </button>
+                </IconButton>
               </div>
             </BorderBeam>
           ) : (

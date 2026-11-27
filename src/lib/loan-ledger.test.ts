@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { formatCurrency } from "@/lib/utils";
 import {
   signOf,
   isSeparatelyListed,
@@ -22,6 +23,7 @@ import {
   endOfMonth,
   generateRepaymentSchedule,
   reconcileLoanLedger,
+  loanBalanceText,
   type LedgerEntry,
 } from "./loan-ledger";
 
@@ -816,9 +818,24 @@ describe("返済と同時に支払う利息（銀行返済）", () => {
 
     expect(lines).toEqual([
       { accountId: "LOAN", debit: 100_000, credit: 0 },
-      { accountId: "INTEREST", debit: 2_400, credit: 0 },
+      { accountId: "INTEREST", debit: 2_400, credit: 0, taxCategory: "purchase_exempt" },
       { accountId: "BANK", debit: 0, credit: 102_400 },
     ]);
+  });
+
+  it("利息の行は消費税が非課税（払う側は非課税仕入・受け取る側は非課税売上）。ほかの行には付けない", () => {
+    const repay = buildJournalLines({ ...base, direction: "borrow", entryType: "repay", amount: 100_000, paidInterest: 2_400 });
+    expect(repay.filter((l) => l.taxCategory).map((l) => [l.accountId, l.taxCategory])).toEqual([["INTEREST", "purchase_exempt"]]);
+
+    const accrued = buildJournalLines({ ...base, direction: "borrow", entryType: "interest", amount: 3_000 });
+    expect(accrued.find((l) => l.accountId === "INTEREST")?.taxCategory).toBe("purchase_exempt");
+    expect(accrued.find((l) => l.accountId === "LOAN")?.taxCategory).toBeUndefined();
+
+    const imputed = buildJournalLines({ ...base, direction: "lend", entryType: "interest", amount: 3_000 });
+    expect(imputed.find((l) => l.accountId === "INTEREST")?.taxCategory).toBe("sales_exempt");
+
+    const plain = buildJournalLines({ ...base, direction: "borrow", entryType: "repay", amount: 100_000 });
+    expect(plain.every((l) => l.taxCategory === undefined)).toBe(true);
   });
 
   it("利息を払っても、借入金が減るのは元金の分だけ", () => {
@@ -1196,5 +1213,18 @@ describe("内訳書の行の組み立て", () => {
     expect(r.separate).toHaveLength(2);
     expect(r.othersCount).toBe(0);
     expect(r.othersBalance).toBe(0);
+  });
+});
+
+describe("loanBalanceText（残高の表記）", () => {
+  it("残高は正の数でそのまま出す", () => {
+    expect(loanBalanceText(50000)).toBe(formatCurrency(50000));
+    expect(loanBalanceText(0)).toBe(formatCurrency(0));
+  });
+
+  it("残高が逆転したときはマイナス記号を使わず「超過」と書く", () => {
+    const text = loanBalanceText(-50000);
+    expect(text).toBe(`${formatCurrency(50000)} 超過`);
+    expect(text).not.toMatch(/[-−△]/);
   });
 });

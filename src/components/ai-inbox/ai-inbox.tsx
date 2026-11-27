@@ -9,6 +9,7 @@
  * 分析中は Thinking Orb（libraries.dev）を出し、要確認はチャットで答えられる（音声入力も可）。
  */
 
+import { extractStatementTransactions } from "@/actions/statement-lines";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BorderBeam } from "border-beam";
@@ -21,6 +22,7 @@ import {
   triageInboxDocument,
   processInboxReceipt,
   processInboxStatement,
+  settleInboxNonTransaction,
   classifyInboxTable,
   listInboxItems,
   type InboxItem,
@@ -33,7 +35,10 @@ import { AiOrb, AiWorkingLine, STAGE_ORB, useDocTheme } from "./thinking";
 import { InboxChat } from "./inbox-chat";
 import { unwrap } from "./unwrap";
 
-type Stage = "waiting" | "upload" | "triage" | "read" | "statement" | "table" | "done" | "review" | "error";
+// choose: AIが決めきれず、利用者にボタンで選んでもらうところ（取引の書類でない・何の表か分からない）
+type Stage = "waiting" | "upload" | "triage" | "read" | "statement" | "table" | "done" | "review" | "error" | "choose";
+
+type ChoiceKey = "read" | "delete" | "bank" | "card" | "journal" | "skip";
 
 type QueueItem = {
   id: string;
@@ -45,7 +50,22 @@ type QueueItem = {
   message?: string;
   link?: { href: string; text: string };
   results?: InboxReceiptResult[];
+  /** choose のときに出すボタン */
+  choices?: { key: ChoiceKey; label: string }[];
+  /** 取引の書類でないと見分けた写真・PDF の証憑 */
+  receiptId?: string;
+  /** 何の表か分からなかった表（選んでもらってから渡す） */
+  table?: InboxTable;
 };
+
+/** 表を候補の表に渡したあとの知らせ。elsewhere: 候補の表が別の画面（仕訳入力）にあるとき */
+function tableDoneMessage(tk: "journal" | "bank" | "card", rows: number, elsewhere = false): string {
+  const box = tk === "journal" ? "CSV / Excel から仕訳を一括登録" : tk === "card" ? "カード明細" : "銀行明細";
+  if (elsewhere) return `${rows}行を読み込みました。仕訳入力の画面を開くと「${box}」の枠でAIが仕訳の候補の表を作ります。確かめて登録してください。`;
+  // 候補の表はこのあとAIが作る（10〜30秒）。すぐ「下の表で」と言うと、まだ無い表を探すことになる
+  return `${rows}行を読み込みました。この下の「${box}」の枠で、AIが仕訳の候補の表を作ります（10〜30秒）。できたら確かめて登録してください。`;
+}
+const TABLE_LABEL = { journal: "仕訳の表", card: "カード明細の表", bank: "通帳の表" } as const;
 
 const STAGE_TEXT: Partial<Record<Stage, string>> = {
   waiting: "待っています",
@@ -99,15 +119,32 @@ export function AiInbox({
   canWrite,
   onTable,
   onStatement,
+  candidatesHref,
+  portal = false,
+  onProcessed,
 }: {
   clientId: string;
   canWrite: boolean;
   /** 仕訳・通帳・カードの表を、画面の既存の確認の表に渡す */
-  onTable: (kind: "journal" | "bank" | "card", file: File, table: InboxTable) => void;
+  onTable?: (kind: "journal" | "bank" | "card", file: File, table: InboxTable) => void;
   /** 通帳・カード明細のPDFから作った仕訳の候補を、画面の確認の表に渡す */
-  onStatement: (file: File, result: { suggestions: StatementSuggestion[]; warnings: string[]; subtype: "bank" | "card" }) => void;
+  onStatement?: (file: File, result: { suggestions: StatementSuggestion[]; warnings: string[]; subtype: "bank" | "card" }) => void;
+  /**
+   * 仕訳の候補の表が、この画面ではなく別の画面（仕訳入力）にあるとき、その画面のURL。
+   * 知らせの文を「この下の枠で」ではなく「仕訳入力の画面で」にし、そこへのリンクを付ける
+   */
+  candidatesHref?: string;
+  /**
+   * 顧問先ポータル（顧問先の人が使う画面）。表（CSV・Excel）は受け付けず、
+   * 通帳・カード明細は行を読み取って保存するだけにする（仕訳は事務所が確かめて作る）。
+   * 事務所用の画面へのリンクは出さない
+   */
+  portal?: boolean;
+  /** 1件の処理が終わるたびに呼ぶ（証憑の一覧を読み直すため） */
+  onProcessed?: () => void;
 }) {
   const theme = useDocTheme();
+  const candidatesLink = candidatesHref ? { href: candidatesHref, text: "仕訳入力で候補を見る" } : undefined;
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [running, setRunning] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -140,8 +177,11 @@ export function AiInbox({
 
   const processOne = async (q: QueueItem) => {
     const kind = inboxFileKind(q.file.name, q.file.type);
-    if (kind === "unsupported") {
-      patch(q.id, { stage: "error", message: "この形式は読み取れません（写真・PDF・CSV・Excel に対応）" });
+    if (kind === "unsupported" || (portal && kind === "table")) {
+      patch(q.id, {
+        stage: "error",
+        message: portal ? "この形式は読み取れません（写真・PDF に対応）" : "この形式は読み取れません（写真・PDF・CSV・Excel に対応）",
+      });
       return;
     }
     if (kind === "table") {
@@ -152,16 +192,26 @@ export function AiInbox({
       let tk: TableKind = classifyTable(table.header);
       if (tk === "unknown") tk = unwrap(await classifyInboxTable(clientId, table.header, table.rows.slice(0, 8)));
       if (tk === "payroll") {
-        patch(q.id, { stage: "done", label: "給与台帳", message: "給与台帳の表です。給与台帳の画面で取り込めます。", link: { href: `/clients/${clientId}/payroll`, text: "給与台帳を開く" } });
+        patch(q.id, { stage: "done", label: "給与台帳", message: "給与台帳の表です。給与台帳の画面で取り込めます。", link: portal ? undefined : { href: `/clients/${clientId}/payroll`, text: "給与台帳を開く" } });
         return;
       }
-      if (tk === "unknown") tk = "bank";
-      onTable(tk, q.file, table);
-      patch(q.id, {
-        stage: "done",
-        label: tk === "journal" ? "仕訳の表" : tk === "card" ? "カード明細の表" : "通帳の表",
-        message: `${table.rows.length}行を読み込みました。下の表でAIの仕訳の候補を確かめて登録してください。`,
-      });
+      if (tk === "unknown") {
+        // 通帳とみなして進めると、住所録などでも仕訳の候補の表が出てしまう。分からないときは選んでもらう
+        patch(q.id, {
+          stage: "choose",
+          table,
+          message: "何の表か分かりませんでした。どの表か選んでください（取引の表でなければ「取り込まない」）。",
+          choices: [
+            { key: "bank", label: "通帳の明細" },
+            { key: "card", label: "カードの明細" },
+            { key: "journal", label: "仕訳の表" },
+            { key: "skip", label: "取り込まない" },
+          ],
+        });
+        return;
+      }
+      onTable?.(tk, q.file, table);
+      patch(q.id, { stage: "done", label: TABLE_LABEL[tk], message: tableDoneMessage(tk, table.rows.length, !!candidatesHref), link: candidatesLink });
       return;
     }
 
@@ -181,7 +231,7 @@ export function AiInbox({
         stage: "done",
         label: "取込済み",
         message: `この${kind === "pdf" ? "PDF" : "写真"}は${dup.uploadedAt ? ` ${dup.uploadedAt.slice(0, 10)} に` : "すでに"}取り込まれています${what ? `（${what}）` : ""}。${dup.journalized ? "仕訳も作成済みです。" : "仕訳はまだありません。"}`,
-        link: { href: `/clients/${clientId}/documents`, text: "証憑管理で見る" },
+        link: portal ? undefined : { href: `/clients/${clientId}/documents`, text: "証憑管理で見る" },
       });
       return;
     }
@@ -193,22 +243,54 @@ export function AiInbox({
     if (triage.kind === "statement") {
       patch(q.id, { stage: "statement" });
       const subtype = triage.subtype ?? "bank";
+      const box = subtype === "card" ? "カード明細" : "銀行明細";
+      if (portal) {
+        // 顧問先の画面では行を読み取って保存するだけ。仕訳は事務所が証憑管理で確かめて作る
+        const lines = await extractStatementTransactions(saved.receiptId);
+        patch(q.id, { stage: "done", message: `${lines.length}行の取引を読み取って保存しました。仕訳は担当の事務所が確かめて作ります。` });
+        return;
+      }
       const res = unwrap(await processInboxStatement(saved.receiptId, subtype));
-      onStatement(q.file, { ...res, subtype });
+      onStatement?.(q.file, { ...res, subtype });
       patch(q.id, {
         stage: "done",
-        message: `${res.lineCount}行の取引を読み取りました。下の「${subtype === "card" ? "カード明細" : "銀行明細"}」の表で仕訳の候補を確かめて登録してください。`,
+        message: candidatesHref
+          ? `${res.lineCount}行の取引を読み取りました。仕訳入力の画面の「${box}」の表で、仕訳の候補を確かめて登録してください。`
+          : `${res.lineCount}行の取引を読み取りました。下の「${box}」の表で仕訳の候補を確かめて登録してください。`,
+        link: candidatesLink,
       });
       return;
     }
     if (triage.kind === "payroll") {
-      patch(q.id, { stage: "done", message: "給与明細として証憑に保存しました。給与の仕訳は給与台帳で作れます。", link: { href: `/clients/${clientId}/payroll`, text: "給与台帳を開く" } });
+      patch(q.id, { stage: "done", message: "給与明細として証憑に保存しました。給与の仕訳は給与台帳で作れます。", link: portal ? undefined : { href: `/clients/${clientId}/payroll`, text: "給与台帳を開く" } });
       return;
     }
 
-    patch(q.id, { stage: "read" });
-    const results = unwrap(await processInboxReceipt(saved.receiptId, q.file.name, memo.trim() || null));
+    if (triage.kind === "other") {
+      // 名刺・見積書・関係ない写真など。レシートとして読むと、写っている数字でおかしな仕訳ができることがある。
+      // 仕訳は作らずに証憑として残し（日付・相手は読み取る）、違っていたら読み直せる・消せるようにする
+      unwrap(await settleInboxNonTransaction(saved.receiptId, true));
+      patch(q.id, {
+        stage: "choose",
+        receiptId: saved.receiptId,
+        message: `取引の書類ではないようです${triage.label ? `（${triage.label}）` : ""}。仕訳は作らず、証憑管理に保存しました。`,
+        choices: [
+          { key: "read", label: "取引の書類として読み取る" },
+          { key: "delete", label: "消す" },
+        ],
+      });
+      return;
+    }
+
+    await readReceipt(q, saved.receiptId);
+  };
+
+  /** レシート・請求書として読み取り、仕訳（下書き）を作る */
+  const readReceipt = async (q: QueueItem, receiptId: string) => {
+    patch(q.id, { stage: "read", choices: undefined });
+    const results = unwrap(await processInboxReceipt(receiptId, q.file.name, memo.trim() || null));
     const review = results.filter((r) => r.itemId).length;
+    const made = results.filter((r) => r.journalEntryId).length;
     patch(q.id, {
       stage: review > 0 ? "review" : "done",
       results,
@@ -217,8 +299,39 @@ export function AiInbox({
           ? `${results.length}件の証憑を読み取りました。写っている枚数と合っているか確かめてください。`
           : review > 0
             ? "確認したいことがあります。右の要確認ボックスから答えてください。"
-            : "仕訳（下書き）を作りました。",
+            : made > 0
+              ? "仕訳（下書き）を作りました。"
+              : "読み取りました。仕訳にする書類ではないため、仕訳は作っていません（証憑管理に保存しました）。",
     });
+  };
+
+  /** choose のボタンを押したとき */
+  const choose = async (q: QueueItem, key: ChoiceKey) => {
+    try {
+      if (q.table) {
+        if (key === "skip") {
+          patch(q.id, { stage: "done", choices: undefined, message: "取り込みませんでした。" });
+          return;
+        }
+        if (key === "bank" || key === "card" || key === "journal") {
+          onTable?.(key, q.file, q.table);
+          patch(q.id, { stage: "done", choices: undefined, label: TABLE_LABEL[key], message: tableDoneMessage(key, q.table.rows.length, !!candidatesHref), link: candidatesLink });
+        }
+        return;
+      }
+      if (q.receiptId && key === "delete") {
+        patch(q.id, { choices: undefined }); // 二度押しで二回消しに行かないように
+        unwrap(await settleInboxNonTransaction(q.receiptId, false));
+        patch(q.id, { stage: "done", message: "消しました（証憑管理にも残っていません）。" });
+        return;
+      }
+      if (q.receiptId && key === "read") await readReceipt(q, q.receiptId);
+    } catch (e) {
+      patch(q.id, { stage: "error", choices: undefined, message: e instanceof Error ? e.message : "処理に失敗しました" });
+    } finally {
+      await loadItems();
+      onProcessed?.();
+    }
   };
 
   const run = async () => {
@@ -236,6 +349,7 @@ export function AiInbox({
         patch(next.id, { stage: "error", message: msg });
       }
       await loadItems();
+      onProcessed?.();
       // 状態の反映を待ってから次を探す
       await new Promise((r) => setTimeout(r, 0));
     }
@@ -280,7 +394,9 @@ export function AiInbox({
               AIで取り込む
             </h2>
             <p className="text-sm text-muted-foreground mt-1">
-              レシート・領収書・請求書・売上日報の写真やPDF、通帳・カード明細（PDF・CSV）、会計ソフトの仕訳（CSV・Excel）を、まとめてこの箱に入れてください。
+              {portal
+                ? "レシート・領収書・請求書の写真やPDF、通帳・カード明細のPDFを、まとめてこの箱に入れてください。"
+                : "レシート・領収書・請求書・売上日報の写真やPDF、通帳・カード明細（PDF・CSV）、会計ソフトの仕訳（CSV・Excel）を、まとめてこの箱に入れてください。"}
               AIが種類を見分けて読み取り、迷った点は質問します。
             </p>
           </div>
@@ -300,7 +416,7 @@ export function AiInbox({
               ref={fileRef}
               type="file"
               multiple
-              accept="image/*,application/pdf,.pdf,.csv,.tsv,.txt,.xlsx,.xlsm"
+              accept={portal ? "image/*,application/pdf,.pdf" : "image/*,application/pdf,.pdf,.csv,.tsv,.txt,.xlsx,.xlsm"}
               className="hidden"
               onChange={(e) => {
                 if (e.target.files) addFiles(e.target.files);
@@ -364,7 +480,7 @@ export function AiInbox({
                   ) : (
                     <>
                       <p className="text-base font-bold text-foreground">ここにファイルを入れる（クリック・ドラッグ＆ドロップ・複数可）</p>
-                      <p className="text-sm text-muted-foreground mt-0.5">写真（JPG・PNG・HEIC）・PDF・CSV・Excel / 1つ10MBまで / 1枚に複数のレシートが写っていても分けて読みます</p>
+                      <p className="text-sm text-muted-foreground mt-0.5">{portal ? "写真（JPG・PNG・HEIC）・PDF" : "写真（JPG・PNG・HEIC）・PDF・CSV・Excel"} / 1つ10MBまで / 1枚に複数のレシートが写っていても分けて読みます</p>
                     </>
                   )}
                 </div>
@@ -401,7 +517,7 @@ export function AiInbox({
                 </div>
                 <ul className="max-h-[420px] overflow-y-auto divide-y divide-border">
                   {queue.map((q) => (
-                    <QueueRow key={q.id} q={q} onOpenItem={(id) => setChat({ itemId: id })} />
+                    <QueueRow key={q.id} q={q} onOpenItem={(id) => setChat({ itemId: id })} onChoose={canWrite ? (key) => choose(q, key) : undefined} />
                   ))}
                 </ul>
               </div>
@@ -475,13 +591,14 @@ export function AiInbox({
           canWrite={canWrite}
           onClose={() => setChat(null)}
           onChanged={loadItems}
+          portal={portal}
         />
       )}
     </>
   );
 }
 
-function QueueRow({ q, onOpenItem }: { q: QueueItem; onOpenItem: (itemId: string) => void }) {
+function QueueRow({ q, onOpenItem, onChoose }: { q: QueueItem; onOpenItem: (itemId: string) => void; onChoose?: (key: ChoiceKey) => void }) {
   const kind = inboxFileKind(q.file.name, q.file.type);
   const busy = !!STAGE_TEXT[q.stage] && q.stage !== "waiting";
   return (
@@ -506,7 +623,7 @@ function QueueRow({ q, onOpenItem }: { q: QueueItem; onOpenItem: (itemId: string
             <p
               className={cn(
                 "mt-0.5 text-sm",
-                q.stage === "error" ? "text-destructive" : q.stage === "review" ? "text-warning" : q.stage === "waiting" ? "text-muted-foreground" : "text-foreground"
+                q.stage === "error" ? "text-destructive" : q.stage === "review" || q.stage === "choose" ? "text-warning" : q.stage === "waiting" ? "text-muted-foreground" : "text-foreground"
               )}
             >
               {q.stage === "waiting" ? STAGE_TEXT.waiting : q.message}
@@ -516,6 +633,22 @@ function QueueRow({ q, onOpenItem }: { q: QueueItem; onOpenItem: (itemId: string
                 </Link>
               )}
             </p>
+          )}
+          {q.stage === "choose" && q.choices && onChoose && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {q.choices.map((c) => (
+                <button
+                  key={c.key}
+                  onClick={() => onChoose(c.key)}
+                  className={cn(
+                    "rounded-full border px-2.5 py-0.5 text-xs font-bold",
+                    c.key === "delete" ? "border-destructive/40 text-destructive hover:bg-destructive/10" : "border-primary/40 text-primary hover:bg-primary/10"
+                  )}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
           )}
           {q.results && q.results.length > 0 && (
             <ul className="mt-1.5 space-y-1">

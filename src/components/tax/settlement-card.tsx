@@ -4,6 +4,7 @@
  * 決算の税金の仕訳（法人税等・消費税）を作るカード。消費税申告書・法人税申告書の画面で使う。
  */
 
+import { confirmClosingPeriod } from "@/lib/closing-period-guard";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { FileText, Loader2, CheckCircle2 } from "lucide-react";
@@ -32,6 +33,7 @@ export function SettlementCard({
   clientId,
   kind,
   periodKey,
+  startDate,
   endDate,
   canWrite,
   refreshKey,
@@ -40,6 +42,8 @@ export function SettlementCard({
   clientId: string;
   kind: SettlementKind;
   periodKey: string;
+  /** 期の初日（取引の無い期で決算の仕訳を作ろうとしたら知らせるのに使う） */
+  startDate?: string;
   endDate: string;
   canWrite: boolean;
   refreshKey?: number;
@@ -137,7 +141,14 @@ export function SettlementCard({
             </tbody>
           </table>
           {canWrite && (
-            <Button size="sm" disabled={busy} onClick={() => run(() => postSettlement(clientId, kind, periodKey))}>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={async () => {
+                if (startDate && !(await confirmClosingPeriod(clientId, startDate, endDate))) return;
+                run(() => postSettlement(clientId, kind, periodKey));
+              }}
+            >
               {busy && <Loader2 className="size-4 animate-spin" />}
               期末日（{endDate}）付けで仕訳を作る
             </Button>

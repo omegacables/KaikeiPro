@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Landmark, ChevronLeft, ChevronRight, Loader2, Printer, AlertTriangle, Info, Plus, Trash2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { AmountInput } from "@/components/ui/amount-input";
 import { DateInput } from "@/components/ui/date-input";
 import { handleBarKeyNav } from "@/lib/key-nav";
@@ -27,6 +27,8 @@ import {
   type CorporateReturnView,
   type CorporateReturnInputs,
 } from "@/actions/corporate-tax-return";
+import { IconButton } from "@/components/ui/icon-button";
+import { useClosingPeriodKey } from "@/lib/use-closing-period";
 
 const fieldCls = "w-full px-2 py-1.5 rounded-lg border border-border bg-card text-foreground text-sm";
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : "読み込みに失敗しました");
@@ -45,12 +47,14 @@ export default function CorporateTaxPage() {
   const { id } = useParams<{ id: string }>();
   const role = useClientRole(id);
   const canWrite = role?.canWrite ?? false;
-  const [periodKey, setPeriodKey] = useState<string | undefined>(undefined);
+  // 最初は決算処理の画面と同じく、期末が過ぎたのにまだ締めていない期（多くは前期）で開く。前期・翌期で切り替えられる
+  const { periodKey, setPeriodKey, ready } = useClosingPeriodKey(id);
   const [view, setView] = useState<CorporateReturnView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
+    if (!ready) return;
     let alive = true;
     getCorporateTaxReturn(id, periodKey)
       .then((v) => {
@@ -62,7 +66,7 @@ export default function CorporateTaxPage() {
     return () => {
       alive = false;
     };
-  }, [id, periodKey, reloadKey]);
+  }, [id, periodKey, reloadKey, ready]);
 
   const r = view?.result;
   return (
@@ -166,6 +170,7 @@ export default function CorporateTaxPage() {
             clientId={id}
             kind="corporate"
             periodKey={view.period.key}
+            startDate={view.period.startDate}
             endDate={view.period.endDate}
             canWrite={canWrite}
             refreshKey={reloadKey}
@@ -602,9 +607,9 @@ function ListEditor<T>({
           <div key={idx} className="flex flex-wrap items-center gap-2">
             {render(row, (next) => onChange(rows.map((r, i) => (i === idx ? next : r))), idx)}
             {!disabled && (
-              <Button size="sm" variant="ghost" onClick={() => onChange(rows.filter((_, i) => i !== idx))} aria-label="削除">
+              <IconButton unstyled label="この行を削除する" className={buttonVariants({ variant: "ghost", size: "sm" })} onClick={() => onChange(rows.filter((_, i) => i !== idx))}>
                 <Trash2 className="size-3.5" />
-              </Button>
+              </IconButton>
             )}
           </div>
         ))}

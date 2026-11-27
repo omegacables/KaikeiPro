@@ -157,6 +157,20 @@ export async function updateFirmMember(
     throw new Error("管理者権限が必要です");
   }
 
+  // 事務所に管理者が1人もいなくなる変更は止める（誰も役割を戻せなくなるため）
+  if (input.role && input.role !== "admin") {
+    const { data: cur } = await admin.from("firm_members").select("role").eq("id", id).single();
+    if (cur?.role === "admin") {
+      const { count } = await admin
+        .from("firm_members")
+        .select("id", { count: "exact", head: true })
+        .eq("firm_id", target.firm_id)
+        .eq("role", "admin")
+        .eq("is_active", true);
+      if ((count ?? 0) <= 1) throw new Error("事務所の管理者が1人もいなくなるため、変えられません。先にほかの人を管理者にしてください");
+    }
+  }
+
   const { data, error } = await admin
     .from("firm_members")
     .update(input)

@@ -41,3 +41,14 @@ export function formatYen(n: number): string {
   const s = Math.abs(v).toLocaleString("ja-JP");
   return v < 0 ? `△${s}` : s;
 }
+
+/**
+ * 符号を付けない金額表記と、その金額が逆向き（マイナス）かどうか。
+ * 経理を知らない人の画面では △ やマイナス記号を出さず、
+ * 向きは呼び出し側が「減らす分」「減」などの言葉で添える（帳簿にマイナス表記は使わない）。
+ * 丸めは formatYen と同じ（-0.4 は 0 で、逆向きとしない）。
+ */
+export function yenParts(n: number): { text: string; negative: boolean } {
+  const v = Math.round(n);
+  return { text: Math.abs(v).toLocaleString("ja-JP"), negative: v < 0 };
+}

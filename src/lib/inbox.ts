@@ -6,6 +6,7 @@
  */
 
 import { isEntertainmentAccount } from "@/lib/entertainment";
+import { amountsMatchDocument } from "@/lib/withholding";
 
 export type InboxFileKind = "image" | "pdf" | "table" | "unsupported";
 
@@ -104,7 +105,7 @@ export type InboxReason =
 export const INBOX_REASON_LABELS: Record<InboxReason, string> = {
   unreadable: "読み取れない",
   unclear: "読み取りにくい",
-  low_confidence: "科目の確認",
+  low_confidence: "用途の確認",
   entertainment: "交際費の人数・相手",
   duplicate: "重複の可能性",
   withholding: "源泉徴収",
@@ -189,11 +190,12 @@ export function reviewQuestionFor(p: {
     };
   }
   if (o.withholding_tax && p.journal && !p.journal.lines.some((l) => /預り金/.test(l.accountName) && l.credit > 0)) {
+    // 書類に書いてある事実なので「差し引きますか？」とは聞かない（ふつうは仕訳を作るときに自動で差し引く）
     return {
       reason: "withholding",
       title: "源泉徴収",
-      question: `${who}の請求書に源泉徴収税額 ${yen(o.withholding_tax)} の記載があります。預り金として差し引いて仕訳しますか？`,
-      options: ["差し引いてください", "差し引きません"],
+      question: `${who}の請求書には源泉徴収税額 ${yen(o.withholding_tax)} が書かれていますが、仕訳で差し引けていません。下のボタンで、差し引いた仕訳に直せます。`,
+      options: ["差し引いて直してください"],
     };
   }
   if (o.legibility === "partly_unclear" || (o.confidence != null && o.confidence < 0.6)) {
@@ -205,12 +207,28 @@ export function reviewQuestionFor(p: {
       options: ["合っています", "違います"],
     };
   }
+  // 要確認の仕訳: 利用者は経理を知らない前提なので、科目の正しさは聞かない。
+  // AIの質問（事実を聞くもの）→ 金額が合わない理由 → 用途、の順に、利用者が答えられることだけを聞く
   if (p.journal?.needsReview) {
+    if (p.journal.question) {
+      return { reason: "low_confidence", title: "確認したいこと", question: p.journal.question, options: [] };
+    }
+    const debitTotal = p.journal.lines.reduce((s, l) => s + l.debit, 0);
+    if (amount != null && !amountsMatchDocument(debitTotal, amount, o.withholding_tax)) {
+      return {
+        reason: "other",
+        title: "金額の確認",
+        question: `書類から読み取った合計は ${yen(amount)} ですが、作った仕訳の合計は ${yen(debitTotal)} で合いません。書類に書かれた合計（お支払いの金額）はいくらですか？`,
+        options: [`${yen(amount)}です`],
+      };
+    }
     const main = p.journal.lines.find((l) => l.debit > 0 && !/仮払消費税|仮受消費税/.test(l.accountName));
-    const q =
-      p.journal.question ||
-      `「${p.journal.description ?? o.vendor_name ?? "この取引"}」を${main ? `「${main.accountName}」${yen(main.debit)}` : "この内容"}で仕訳しました。この科目で合っていますか？`;
-    return { reason: "low_confidence", title: "科目の確認", question: q, options: ["合っています", "別の科目にしたい"] };
+    return {
+      reason: "low_confidence",
+      title: "用途の確認",
+      question: `「${p.journal.description ?? o.vendor_name ?? "この取引"}」${main ? ` ${yen(main.debit)}` : ""}は、何のための支払いですか？ 一言で教えてください（例:「チラシのデザイン代」「社内で使う文房具」）。いただいた内容で、科目はこちらで決めます。`,
+      options: [],
+    };
   }
   if (!p.journal) {
     const label = DOC_LABELS[o.document_type ?? ""] ?? "書類";

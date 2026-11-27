@@ -2,6 +2,7 @@
 
 import { createServerSupabaseClient, createAdminSupabaseClient } from "@/lib/supabase";
 import { resolveClientIdForRecord } from "@/lib/authz";
+import { findPayableAccountId } from "@/lib/card-payable";
 import type { Database } from "@/types/database";
 
 type CardAccountRow = Database["public"]["Tables"]["card_accounts"]["Row"];
@@ -66,9 +67,11 @@ export async function getCardAccount(id: string): Promise<CardAccountRow> {
 
 export async function createCardAccount(input: CardAccountInsert): Promise<CardAccountRow> {
   const supabase = await createServerSupabaseClient();
+  // カード払いの相手科目（未払金）は登録画面で聞かず、アプリが決める
+  const payable_account_id = input.payable_account_id ?? (await findPayableAccountId(supabase, input.client_id));
   const { data, error } = await supabase
     .from("card_accounts")
-    .insert(input)
+    .insert({ ...input, payable_account_id })
     .select()
     .single();
   if (error) throw new Error(error.message);
@@ -244,8 +247,10 @@ export async function recordCardPayment(
     .single();
 
   if (!card) throw new Error("カードが見つかりません");
-  if (!card.payable_account_id) {
-    throw new Error("カードに未払金科目が設定されていません。設定画面から登録してください。");
+  // 未払金が入っていない古いカードも、会社の「未払金」で進める
+  const payableAccountId = card.payable_account_id ?? (await findPayableAccountId(admin, card.client_id));
+  if (!payableAccountId) {
+    throw new Error("この会社に「未払金」の科目が見つかりません。勘定科目管理で「未払金」を有効にしてください。");
   }
 
   const bankAccount = card.bank_accounts as unknown as {
@@ -290,7 +295,7 @@ export async function recordCardPayment(
   const { error: linesError } = await admin.from("journal_entry_lines").insert([
     {
       journal_entry_id: entry.id,
-      account_id: card.payable_account_id,
+      account_id: payableAccountId,
       debit_amount: total,
       credit_amount: 0,
       sort_order: 0,

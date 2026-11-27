@@ -42,10 +42,12 @@ import {
   saveBreakdownItems,
   draftReceivablesFromInvoices,
   draftDepositsFromBankAccounts,
+  draftBreakdownItemsFromBooks,
   type BreakdownFormData,
   type ItemFormData,
   type PartnerOption,
 } from "@/actions/breakdown";
+import { IconButton } from "@/components/ui/icon-button";
 
 type Data = ItemFormData & Pick<BreakdownFormData, "def" | "period">;
 
@@ -224,6 +226,36 @@ export function ItemForm({
     }
   };
 
+  // 帳簿（科目の残高と取引先ごとの補助科目の残高）から下書きを作る。合計は試算表の科目残高と同じになる
+  const draftFromBooks = async () => {
+    const main = items.filter((i) => i.section === "main");
+    if (main.length > 0 && !confirm("入力済みの明細を、帳簿から作った下書きに置き換えます。よろしいですか？\n（下の表の「未払配当金」などの別の表はそのままです）")) return;
+    setDrafting(true);
+    try {
+      const drafts = await draftBreakdownItemsFromBooks(clientId, periodKey, spec.key);
+      if (drafts.length === 0) {
+        setMessage({ tone: "info", text: "帳簿に、この内訳書に書く科目の残高がありません。" });
+        return;
+      }
+      update((prev) => {
+        const others = prev.filter((i) => i.section !== "main");
+        return [...drafts, ...others.map((o, n) => ({ ...o, sortOrder: drafts.length + n }))];
+      });
+      const noName = drafts.filter((d) => !d.name.trim()).length;
+      setMessage({
+        tone: "info",
+        text:
+          `帳簿から${drafts.length}行の下書きを作りました。` +
+          (noName > 0 ? `相手先の分からない行が${noName}行あります。分かれば名称を入れてください。` : "") +
+          "確かめてから「保存する」を押してください。",
+      });
+    } catch (e) {
+      setMessage({ tone: "warning", text: e instanceof Error ? e.message : "下書きの作成に失敗しました" });
+    } finally {
+      setDrafting(false);
+    }
+  };
+
   const checks = reconcileItems(spec, items, data.balances);
   const sheets = spec.sections.map((s) => buildSheetSection(s, items, accountName));
   // 金額を入れたのに名称が無い行（名称の欄がある表だけ。未払配当金・棚卸資産などには名称欄が無い）
@@ -257,6 +289,12 @@ export function ItemForm({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-[17px] font-bold">明細の入力</h2>
           <div className="flex flex-wrap items-center gap-2">
+            {spec.isTargetAccount && (
+              <Button variant="outline" onClick={draftFromBooks} disabled={drafting}>
+                {drafting ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
+                帳簿から作る
+              </Button>
+            )}
             {spec.key === "1" && (
               <Button variant="outline" onClick={draftFromBanks} disabled={drafting}>
                 {drafting ? <Loader2 className="size-4 animate-spin" /> : <FileDown className="size-4" />}
@@ -369,32 +407,29 @@ function SectionEditor({
                   </td>
                 ))}
                 <td className="px-1 py-1 whitespace-nowrap text-right">
-                  <button
+                  <IconButton unstyled label="上へ移動"
                     type="button"
                     onClick={() => onMove(item.id, -1)}
                     disabled={idx === 0}
                     className="p-1.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                    title="上へ"
                   >
                     <ArrowUp className="size-4" />
-                  </button>
-                  <button
+                  </IconButton>
+                  <IconButton unstyled label="下へ移動"
                     type="button"
                     onClick={() => onMove(item.id, 1)}
                     disabled={idx === items.length - 1}
                     className="p-1.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                    title="下へ"
                   >
                     <ArrowDown className="size-4" />
-                  </button>
-                  <button
+                  </IconButton>
+                  <IconButton unstyled label="この行を削除する"
                     type="button"
                     onClick={() => onRemove(item.id)}
                     className="p-1.5 text-destructive hover:text-destructive/80"
-                    title="この行を削除"
                   >
                     <Trash2 className="size-4" />
-                  </button>
+                  </IconButton>
                 </td>
               </tr>
             ))}

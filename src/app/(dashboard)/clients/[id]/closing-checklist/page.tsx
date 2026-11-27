@@ -17,6 +17,7 @@ import {
   type ChecklistStatus,
 } from "@/actions/closing-checklist";
 import { useFiscalPeriods } from "@/lib/use-fiscal-periods";
+import { useClosingPeriodKey } from "@/lib/use-closing-period";
 
 const statusMeta: Record<
   ChecklistStatus,
@@ -36,14 +37,16 @@ export default function ClosingChecklistPage({
   const { id } = use(params);
   // 期の選択肢（翌期から過去5期。決算月を変えた年の変則期間は記録どおり）。値は期首日
   const { options, current } = useFiscalPeriods(id, { past: 5, future: 1 });
-  const [periodKey, setPeriodKey] = useState("");
+  // 最初は決算処理の画面と同じく、期末が過ぎたのにまだ締めていない期（多くは前期）で開く。無ければ今の期
+  const { periodKey, setPeriodKey, ready } = useClosingPeriodKey(id);
   const [result, setResult] = useState<ClosingChecklist | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const selected = options.find((o) => o.key === periodKey) ?? current;
-  const startDate = selected?.startDate ?? "";
-  const endDate = selected?.endDate ?? "";
+  // 開く期が決まる前にチェックすると、今の期を一度チェックしてから前期をやり直すことになるので待つ
+  const startDate = ready ? selected?.startDate ?? "" : "";
+  const endDate = ready ? selected?.endDate ?? "" : "";
 
   const run = useCallback(async () => {
     if (!startDate) return;

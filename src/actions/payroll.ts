@@ -5,6 +5,7 @@ import {
   createAdminSupabaseClient,
 } from "@/lib/supabase";
 import { assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
+import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { getGeminiModel, callGemini, extractJson, INJECTION_GUARD } from "@/lib/gemini";
 import type { PayrollRecord, PayrollInput } from "@/types/index";
 
@@ -258,6 +259,8 @@ export async function journalizePayroll(id: string): Promise<string> {
       description: `${rec.pay_month.slice(0, 7)} ${typeLabel} ${rec.employee_name}`,
       status: "draft",
       source: "manual",
+      // 仕訳帳で「給与」から作ったと分かるように（src/lib/journal-source.ts）
+      metadata: { origin: "payroll" },
       created_by: rec.client_id,
       needs_review: false,
     })
@@ -303,6 +306,9 @@ export async function journalizePayroll(id: string): Promise<string> {
     .from("journal_entry_lines")
     .insert(lines);
   if (linesError) throw new Error(`仕訳明細作成エラー: ${linesError.message}`);
+
+  // 給与の行に税区分（給与は消費税の対象外）を付ける。付けないと消費税の集計で「税区分未設定」に残る
+  await classifyEntryLines(admin, [entry.id]).catch((e) => console.error("[payroll] 税区分の判別に失敗:", e));
 
   const { error: updErr } = await admin
     .from("payroll_records")

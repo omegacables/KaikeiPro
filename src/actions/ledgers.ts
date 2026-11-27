@@ -1,5 +1,6 @@
 "use server";
 
+import { journalSourceLabel } from "@/lib/journal-source";
 import { createAdminSupabaseClient } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetch-all";
 import { assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
@@ -34,6 +35,12 @@ export interface JournalLedgerRow {
   paymentMethod: string | null;
   /** 複合仕訳の各行（借方/貸方ペア） */
   lines: JournalLedgerLine[];
+  /** 要確認（人が確かめるまで試算表などの集計に入らない）。仕訳帳には印を付けて出す */
+  needsReview: boolean;
+  /** 自動で作られ、まだ人が「登録する」を押していない仕訳 */
+  isDraft: boolean;
+  /** 作成元の表示名（請求書・給与などの画面から作ったものはその名前） */
+  sourceLabel: string;
 }
 
 export interface JournalDetailItem {
@@ -77,7 +84,7 @@ export async function getJournalLedger(
     supabase
       .from("journal_entries")
       .select(`
-      id, entry_date, created_at, description, source, receipt_id,
+      id, entry_date, created_at, description, source, metadata, receipt_id, needs_review, status,
       receipts:receipt_id ( payment_method ),
       journal_entry_lines (
         debit_amount, credit_amount, sort_order, tax_category,
@@ -85,7 +92,7 @@ export async function getJournalLedger(
       )
     `)
       .eq("client_id", clientId)
-      .eq("needs_review", false)
+      // 要確認の仕訳も出す（隠すと、どこにも見当たらなくなる）。合計・CSVからは画面側で外す
       .gte("entry_date", dateFrom)
       .lte("entry_date", dateTo)
       .order("entry_date", { ascending: true })
@@ -147,9 +154,12 @@ export async function getJournalLedger(
       debitAmount,
       creditAmount,
       source: (entry as unknown as { source: string }).source ?? "manual",
+      sourceLabel: journalSourceLabel((entry as unknown as { source: string | null }).source, (entry as unknown as { metadata: unknown }).metadata),
       receiptId: (entry as unknown as { receipt_id: string | null }).receipt_id,
       paymentMethod: (entry as unknown as { receipts: { payment_method: string } | null }).receipts?.payment_method ?? null,
       lines,
+      needsReview: Boolean((entry as unknown as { needs_review: boolean | null }).needs_review),
+      isDraft: (entry as unknown as { status: string | null }).status === "draft",
     });
   }
 
@@ -420,4 +430,23 @@ export async function getJournalEntriesForReceipt(receiptId: string): Promise<Re
     description: (e.description as string | null) ?? "",
     needsReview: Boolean(e.needs_review),
   }));
+}
+
+/**
+ * その日までで、いちばん新しい仕訳の日付（無ければ null）。
+ * 仕訳帳を開いたとき、今月に仕訳がまだ無ければ、仕訳のある最新の月を出すのに使う
+ * （今月の空の表から始まると、月末に入力した3月の仕訳などを探しに行く必要があった）。
+ */
+export async function getLatestJournalDate(clientId: string, onOrBefore: string): Promise<string | null> {
+  await assertClientAccess(clientId);
+  const admin = createAdminSupabaseClient();
+  const { data, error } = await admin
+    .from("journal_entries")
+    .select("entry_date")
+    .eq("client_id", clientId)
+    .lte("entry_date", onOrBefore)
+    .order("entry_date", { ascending: false })
+    .limit(1);
+  if (error) throw new Error(error.message);
+  return (data?.[0]?.entry_date as string | undefined) ?? null;
 }

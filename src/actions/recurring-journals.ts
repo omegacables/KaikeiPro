@@ -25,6 +25,7 @@ import {
   pendingMonths,
   postingDateOf,
   scheduledMonths,
+  stripMonthWords,
   validateRecurringInput,
   type RecurringJournalInput,
   type RecurringLine,
@@ -433,10 +434,12 @@ export async function recurringDraftFromJournal(clientId: string, journalEntryId
   const month = entry.entry_date.slice(0, 7);
   const [y, m, d] = entry.entry_date.split("-").map(Number);
   const lastDay = new Date(y, m, 0).getDate();
-  const name = (entry.description ?? "").trim().slice(0, 100);
+  // 毎月使う名前・摘要なので、元の仕訳の「2月分」などは外して写す
+  const base = stripMonthWords((entry.description ?? "").trim());
+  const name = base.slice(0, 100);
   return {
     name: name || "定期仕訳",
-    description: entry.description?.trim() || null,
+    description: base || null,
     lines,
     dayOfMonth: d === lastDay ? END_OF_MONTH : d,
     startMonth: isMonth(month) ? addMonths(month, 1) : "",

@@ -202,6 +202,8 @@ export interface OcrResult {
   unclear_fields?: string[];
   /** 請求書に書かれた源泉徴収税額（士業・デザイナーなど個人への報酬） */
   withholding_tax?: number;
+  /** 請求書に書かれた支払期限（YYYY-MM-DD）。あれば受け取った時点では未払い（src/lib/unpaid-bill.ts） */
+  payment_due_date?: string;
   /** レジ締め・売上日報など、自社の1日（期間）の売上の集計 */
   sales_report?: boolean;
   /** 売上日報の内訳（税込）。入金の方法ごと・税率ごと */

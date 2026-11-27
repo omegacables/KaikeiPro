@@ -94,7 +94,7 @@ export async function loadTaxBookLines(
     tax_rate: number | null;
     purchase_use: "taxable" | "non_taxable" | "common" | null;
     business_type: number | null;
-    accounts: { account_categories: { type: string } | null } | null;
+    accounts: { name: string; account_categories: { type: string } | null } | null;
     journal_entries: { client_id: string; entry_date: string; needs_review: boolean | null };
   };
   const [data, exclusive] = await Promise.all([
@@ -109,7 +109,7 @@ export async function loadTaxBookLines(
       tax_rate,
       purchase_use,
       business_type,
-      accounts!inner ( account_categories!inner ( type ) ),
+      accounts!inner ( name, account_categories!inner ( type ) ),
       journal_entries!inner ( client_id, entry_date, needs_review )
     `)
         .eq("journal_entries.client_id", clientId)
@@ -123,6 +123,7 @@ export async function loadTaxBookLines(
     data.map((l) => ({
       entryId: l.journal_entry_id,
       accountType: l.accounts?.account_categories?.type ?? "",
+      accountName: l.accounts?.name ?? null,
       taxCategory: l.tax_category,
       taxRate: l.tax_rate,
       debit: Number(l.debit_amount) || 0,

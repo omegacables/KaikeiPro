@@ -16,6 +16,7 @@ import { TaxBadge } from "@/components/journal/tax-badge";
 import { getLedgerBook, type LedgerBook } from "@/actions/ledger-books";
 import { breakdownLedger, withMonthlyTotals, type LedgerBreakdownRow } from "@/lib/ledger";
 import { beginLoad, endLoad } from "@/lib/loading-bus";
+import { IconButton } from "@/components/ui/icon-button";
 
 export type CsvSpec = { filename: string; headers: string[]; rows: (string | number)[][] };
 
@@ -147,9 +148,9 @@ export function GeneralLedgerView({
         {focus && (
           <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 text-xs text-primary">
             {focus.kind === "partner" ? "相手先" : "税区分"}: {focus.label} の行だけ表示中
-            <button onClick={() => setFocus(null)} aria-label="絞り込みを解除" className="hover:text-foreground">
+            <IconButton unstyled label="絞り込みを解除" onClick={() => setFocus(null)} className="hover:text-foreground">
               <X className="size-3.5" />
-            </button>
+            </IconButton>
           </span>
         )}
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground w-fit">

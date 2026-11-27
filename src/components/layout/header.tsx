@@ -11,6 +11,7 @@ import { getClient } from "@/actions/clients";
 import { loadClients } from "@/lib/client-cache";
 import { FeatureSearch } from "@/components/layout/feature-search";
 import { useClientRole } from "@/lib/use-client-role";
+import { IconButton } from "@/components/ui/icon-button";
 
 const pageTitles: Record<string, string> = {
   "/dashboard": "ダッシュボード",
@@ -157,13 +158,12 @@ export function Header() {
       <div className="flex flex-wrap items-center justify-between gap-2 max-w-7xl mx-auto w-full min-w-0">
       <div className="flex items-center gap-2 sm:gap-4 min-w-0 flex-1">
         {/* モバイル用ハンバーガー（サイドバードロワーを開く） */}
-        <button
+        <IconButton unstyled label="メニューを開く"
           onClick={openNav}
           className="p-2 -ml-2 rounded-lg text-muted-foreground hover:bg-muted/50 hover:text-foreground transition-colors lg:hidden"
-          aria-label="メニューを開く"
         >
           <Menu className="size-5" />
-        </button>
+        </IconButton>
         <div className="min-w-0 flex-1">
           {/* 顧問先名を画面名の上に出す。どの会社を触っているかを取り違えると
               入力先そのものを間違えるため、常に見える場所に置く */}
@@ -174,8 +174,9 @@ export function Header() {
                 className={cn(
                   // 顧問先名は取り違えると入力先を間違えるので、本文と同じ濃さで出す。
                   // primary の緑はライトモード向けの濃さで、暗い背景では 2.36:1 しかなく読めない
-                  "flex items-center gap-1.5 rounded px-1 -ml-1 text-[16px] font-bold text-foreground",
-                  clientList.length > 1 && "hover:bg-muted/50 cursor-pointer"
+                  // 枠と淡い色で囲み、画面名より目立たせる（別の会社を開いていても気づけるように）
+                  "inline-flex max-w-full items-center gap-1.5 rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1 text-[17px] font-bold text-foreground",
+                  clientList.length > 1 && "hover:bg-primary/20 cursor-pointer"
                 )}
                 title={clientList.length > 1 ? "顧問先を切り替える" : undefined}
               >
@@ -239,13 +240,12 @@ export function Header() {
         {/* Action buttons */}
         <div className="flex gap-1 sm:gap-2">
           <FeatureSearch />
-          <button
+          <IconButton unstyled label={theme === "dark" ? "ライトモードに切り替え" : "ダークモードに切り替え"}
             onClick={handleToggleTheme}
             className="p-2 rounded-lg bg-muted/30 text-muted-foreground hover:bg-muted/50 hover:text-foreground transition-colors cursor-pointer"
-            title={theme === "dark" ? "ライトモードに切り替え" : "ダークモードに切り替え"}
           >
             {theme === "dark" ? <Sun className="size-5" /> : <Moon className="size-5" />}
-          </button>
+          </IconButton>
         </div>
 
         <div className="hidden sm:block h-8 w-px bg-border mx-1" />

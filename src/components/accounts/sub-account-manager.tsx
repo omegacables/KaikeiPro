@@ -19,6 +19,7 @@ import {
 } from "@/actions/sub-accounts";
 // 相手先ごとに管理することが多い科目（取引先マスタからの一括作成を目立たせる）
 import { PARTNER_ACCOUNT } from "@/components/journal/line-fields";
+import { IconButton } from "@/components/ui/icon-button";
 
 
 export function SubAccountManager({
@@ -148,30 +149,28 @@ export function SubAccountManager({
                     }}
                     className="flex-1 px-2 py-1 rounded border border-border bg-card text-sm"
                   />
-                  <button
+                  <IconButton unstyled label="保存する"
                     type="button"
-                    title="保存"
                     onClick={() => run(() => updateSubAccount(s.id, { name: editing.name })).then(() => setEditing(null))}
                     className="p-1 text-success"
                   >
                     <Check className="size-4" />
-                  </button>
-                  <button type="button" title="やめる" onClick={() => setEditing(null)} className="p-1 text-muted-foreground">
+                  </IconButton>
+                  <IconButton unstyled label="やめる" type="button" onClick={() => setEditing(null)} className="p-1 text-muted-foreground">
                     <X className="size-4" />
-                  </button>
+                  </IconButton>
                 </>
               ) : (
                 <>
                   <span className="flex-1">{s.name}</span>
                   {s.partnerId && <span className="text-[11px] text-muted-foreground">取引先マスタ</span>}
-                  <button
+                  <IconButton unstyled label="名前を変える"
                     type="button"
-                    title="名前を変える"
                     onClick={() => setEditing({ id: s.id, name: s.name })}
                     className="p-1 text-muted-foreground hover:text-foreground"
                   >
                     <Pen className="size-3.5" />
-                  </button>
+                  </IconButton>
                   <button
                     type="button"
                     onClick={() => run(() => updateSubAccount(s.id, { isActive: !s.isActive }))}

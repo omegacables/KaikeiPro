@@ -40,6 +40,7 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { scopedGetItem, scopedSetItem } from "@/lib/scoped-storage";
 import { loadClients } from "@/lib/client-cache";
 import { useMobileNav } from "@/components/layout/mobile-nav";
+import { IconButton } from "@/components/ui/icon-button";
 
 type ClientOption = { id: string; name: string; entity_type?: "individual" | "corporation" | null };
 
@@ -267,11 +268,12 @@ export function Sidebar() {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync URL clientId → selectedClientId
+  // 開いた会社を覚えておく。マイアカウントなど会社を選ばない画面へ行って戻っても、別の会社に切り替わらないように
   useEffect(() => {
-    if (urlClientId && urlClientId !== selectedClientId) {
-      setSelectedClientId(urlClientId);
-    }
-  }, [urlClientId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!urlClientId) return;
+    if (urlClientId !== selectedClientId) setSelectedClientId(urlClientId);
+    scopedSetItem(user?.id ?? null, "selected_client", urlClientId);
+  }, [urlClientId, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeClientId = urlClientId ?? selectedClientId;
   const selectedClient = clients.find((c) => c.id === activeClientId);
@@ -325,13 +327,12 @@ export function Sidebar() {
                 AIバージョン
               </p>
             </div>
-            <button
+            <IconButton unstyled label="メニューを閉じる"
               onClick={closeNav}
               className="ml-auto p-1.5 rounded-lg text-sage hover:bg-slate-purple/50 hover:text-cream transition-colors lg:hidden"
-              aria-label="メニューを閉じる"
             >
               <X className="size-5" />
-            </button>
+            </IconButton>
           </div>
 
         {/* Main Navigation */}

@@ -262,3 +262,14 @@ describe("validateRecurringInput（保存の前の検査）", () => {
     if (!r.ok) expect(r.message).toContain("貸借が一致していません");
   });
 });
+
+import { stripMonthWords } from "./recurring-journals";
+
+describe("stripMonthWords", () => {
+  it("摘要の「2月分」などを外す（毎月使う名前にするため）", () => {
+    expect(stripMonthWords("事務所家賃 2月分")).toBe("事務所家賃");
+    expect(stripMonthWords("顧問料（2026年2月分）")).toBe("顧問料");
+    expect(stripMonthWords("リース料 令和8年 2月分 複合機")).toBe("リース料 複合機");
+    expect(stripMonthWords("社会保険料")).toBe("社会保険料");
+  });
+});

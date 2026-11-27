@@ -110,8 +110,13 @@ export type DepreciationAsset = {
   depreciationInDisposal: boolean;
   /** 選んだ期の計算（その期に償却しない資産は null） */
   current: ScheduleRow | null;
-  /** 期末の帳簿価額（選んだ期の期末時点） */
+  /**
+   * 手放した時点（または選んだ期の期末時点）の帳簿価額。売却・除却の仕訳や別表十六で使う。
+   * 選んだ期のうちに手放した資産は、期末にはもう無い（台帳の期末の帳簿価額は 0。goneAtPeriodEnd を見る）
+   */
   closingBook: number;
+  /** 選んだ期のうちに売却・除却して、期末にはもう持っていない（一括償却資産は手放しても償却が続くので false） */
+  goneAtPeriodEnd: boolean;
   /** 使い始めた期から、償却し終わるまで（選んだ期の後は見込み） */
   schedule: ScheduleRow[];
   /** 確かめてほしいこと */
@@ -364,6 +369,7 @@ async function computeBook(clientId: string, periodKey?: string): Promise<Deprec
       depreciationInDisposal: inDisposal.has(a.id),
       current,
       closingBook,
+      goneAtPeriodEnd: Boolean(a.disposed_at && a.disposed_at <= p.endDate) && kind !== "lump",
       schedule,
       warnings,
     };
@@ -383,7 +389,8 @@ async function computeBook(clientId: string, periodKey?: string): Promise<Deprec
     booked: sum((a) => a.current?.booked ?? 0),
     excess: sum((a) => a.current?.excess ?? 0),
     allowed: sum((a) => a.current?.allowed ?? 0),
-    closingBook: sum((a) => a.closingBook),
+    // 期末の帳簿価額の合計は、期末に持っている資産だけ（期中に売った資産を入れると貸借対照表と合わない）
+    closingBook: sum((a) => (a.goneAtPeriodEnd ? 0 : a.closingBook)),
     inDisposal: sum((a) => (a.depreciationInDisposal ? a.current?.booked ?? 0 : 0)),
     toPost: 0,
   };
@@ -968,6 +975,8 @@ export async function createDisposal(clientId: string, assetId: string, req: Dis
       description: `固定資産の${req.type === "sale" ? "売却" : "除却"}（${asset.name}）`,
       status: "confirmed",
       source: "manual",
+      // 仕訳帳で作った画面が分かるように（src/lib/journal-source.ts）
+      metadata: { origin: "asset" },
       created_by: user.id,
     })
     .select("id")
@@ -1203,6 +1212,8 @@ export async function postDepreciationJournal(clientId: string, periodKey: strin
       description: `減価償却費（${book.period.startDate}〜${book.period.endDate}）`,
       status: "confirmed",
       source: "manual",
+      // 仕訳帳で作った画面が分かるように（src/lib/journal-source.ts）
+      metadata: { origin: "asset" },
       created_by: user.id,
     })
     .select("id")

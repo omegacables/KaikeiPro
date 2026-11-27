@@ -1,5 +1,7 @@
 "use client";
 
+import { journalHref } from "@/lib/journal-link";
+import { currentPathWithQuery } from "@/components/journal/journal-link";
 import { useEffect, useRef, useState } from "react";
 import { IconButton } from "@/components/ui/icon-button";
 import { useParams, useRouter } from "next/navigation";
@@ -26,8 +28,9 @@ import {
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AmountInput } from "@/components/ui/amount-input";
+import { toHalfWidth } from "@/lib/client-profile";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { cn, formatCurrency } from "@/lib/utils";
 import { useData } from "@/lib/use-data";
 import { getInvoices, createInvoice, updateInvoice, deleteInvoice, deleteAllInvoices, issueInvoiceWithJournal } from "@/actions/invoices";
@@ -389,7 +392,7 @@ export function InvoicesPageContent({
       const prefix = newInvoice.direction === "purchase" ? "RCV" : "INV";
       const seq = invoices.filter((inv) => inv.direction === newInvoice.direction).length + 1;
       const invoiceNumber =
-        newInvoice.invoice_number.trim() || `${prefix}-${ymd}-${String(seq).padStart(3, "0")}`;
+        toHalfWidth(newInvoice.invoice_number).trim() || `${prefix}-${ymd}-${String(seq).padStart(3, "0")}`;
       await createInvoice(
         {
           client_id: id,
@@ -477,7 +480,7 @@ export function InvoicesPageContent({
                 <p className="text-xs text-destructive mt-1">{importResult.errors.join(", ")}</p>
               )}
             </div>
-            <Button variant="ghost" size="sm" onClick={() => setImportResult(null)}><X className="size-4" /></Button>
+            <IconButton unstyled label="閉じる" className={buttonVariants({ variant: "ghost", size: "sm" })} onClick={() => setImportResult(null)}><X className="size-4" /></IconButton>
           </div>
         </Card>
       )}
@@ -489,9 +492,9 @@ export function InvoicesPageContent({
             <CardTitle>
               {newInvoice.direction === "purchase" ? "受領請求書の登録" : "新規請求書作成"}
             </CardTitle>
-            <Button variant="ghost" size="sm" onClick={() => setShowNewForm(false)}>
+            <IconButton unstyled label="閉じる" className={buttonVariants({ variant: "ghost", size: "sm" })} onClick={() => setShowNewForm(false)}>
               <X className="size-4" />
-            </Button>
+            </IconButton>
           </CardHeader>
           <CardContent onKeyDown={handleBarKeyNav}>
             {/* 区分選択（固定でない場合のみ） */}
@@ -538,7 +541,16 @@ export function InvoicesPageContent({
                   {newInvoice.direction === "purchase" ? "先方請求書番号" : "請求書番号"}
                 </label>
                 <input type="text" value={newInvoice.invoice_number}
-                  onChange={(e) => setNewInvoice({ ...newInvoice, invoice_number: e.target.value })}
+                  // 全角で打っても半角にそろえる（日本語入力で変換中はそのまま見せ、確定したらそろえる）
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    const composing = (e.nativeEvent as InputEvent).isComposing;
+                    setNewInvoice({ ...newInvoice, invoice_number: composing ? v : toHalfWidth(v) });
+                  }}
+                  onCompositionEnd={(e) => {
+                    const v = e.currentTarget.value;
+                    setNewInvoice((prev) => ({ ...prev, invoice_number: toHalfWidth(v) }));
+                  }}
                   placeholder={newInvoice.direction === "purchase" ? "取引先の請求書番号" : "INV-2024-XXXX"}
                   className="w-full bg-card border border-border rounded-lg px-3 py-2 text-sm"
                 />
@@ -600,8 +612,10 @@ export function InvoicesPageContent({
                       />
                     </td>
                     <td className="py-2 px-2">
-                      <input type="number" value={item.quantity}
-                        onChange={(e) => updateItem(idx, "quantity", Number(e.target.value) || 0)}
+                      {/* 数字専用の欄（type="number"）は全角の数字を受け付けず、日本語入力のままだと何も入らないため、金額と同じ欄を使う */}
+                      <AmountInput allowDecimal value={item.quantity ? String(item.quantity) : ""}
+                        onChange={(v) => updateItem(idx, "quantity", Number(v) || 0)}
+                        placeholder="0"
                         className="w-full bg-card border border-border rounded px-2 py-1.5 text-sm text-right"
                       />
                     </td>
@@ -627,9 +641,9 @@ export function InvoicesPageContent({
                     </td>
                     <td className="py-2 pl-2">
                       {newItems.length > 1 && (
-                        <button onClick={() => removeItem(idx)} className="text-destructive hover:text-destructive/80">
+                        <IconButton unstyled label="この行を削除する" onClick={() => removeItem(idx)} className="text-destructive hover:text-destructive/80">
                           <Trash2 className="size-4" />
-                        </button>
+                        </IconButton>
                       )}
                     </td>
                   </tr>
@@ -886,7 +900,7 @@ export function InvoicesPageContent({
                     // 計上済みの請求書は、クリックで仕訳帳のその仕訳を開く（証憑と同じ動き）
                     onClick={() => {
                       if (inv.journalEntryId)
-                        router.push(`/clients/${id}/ledgers?tab=journal&entry=${inv.journalEntryId}&date=${inv.issuedDate.replace(/\//g, "-")}`);
+                        router.push(journalHref(id, inv.journalEntryId, inv.issuedDate, currentPathWithQuery()));
                     }}
                     title={inv.journalEntryId ? "仕訳帳で開く" : "まだ計上していません（「発行・計上」「計上」で仕訳を作ります）"}
                     className={cn("border-b border-border last:border-0 hover:bg-muted/10", inv.journalEntryId && "cursor-pointer")}
@@ -999,12 +1013,12 @@ export function InvoicesPageContent({
                     </td>
                     {/* 削除 */}
                     <td className="px-4 py-3 text-center">
-                      <button onClick={(e) => { e.stopPropagation(); handleDeleteInvoice(inv.id); }}
+                      <IconButton unstyled label="請求書を削除する" onClick={(e) => { e.stopPropagation(); handleDeleteInvoice(inv.id); }}
                         disabled={deletingId === inv.id}
                         className="text-muted-foreground hover:text-destructive transition-colors disabled:opacity-50"
                       >
                         {deletingId === inv.id ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                      </button>
+                      </IconButton>
                     </td>
                   </tr>
                 );

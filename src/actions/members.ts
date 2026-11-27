@@ -235,3 +235,42 @@ export async function createClientUser(
   });
   if (error) throw new Error(error.message);
 }
+
+/**
+ * 担当の事務所のメンバー（税理士・スタッフ）の役割を変える。
+ * 変えられるのは、システム管理者と、その事務所の管理者だけ。
+ * 事務所に管理者が1人もいなくなる変更（最後の管理者を外す）は止める（誰も役割を戻せなくなるため）。
+ */
+export async function setFirmMemberRole(
+  clientId: string,
+  userId: string,
+  role: "admin" | "staff" | "viewer"
+): Promise<void> {
+  await assertClientAccess(clientId);
+  if (!["admin", "staff", "viewer"].includes(role)) throw new Error("役割が正しくありません");
+  const me = await myRole(clientId);
+  const canManage = me.kind === "super_admin" || (me.kind === "firm" && me.role === "admin");
+  if (!canManage) throw new Error("役割を変えられるのは、事務所の管理者（またはシステム管理者）だけです");
+  if (!me.firmId) throw new Error("この顧問先には担当の事務所がありません");
+  const admin = createAdminSupabaseClient();
+  const { data: target } = await admin
+    .from("firm_members")
+    .select("id, role")
+    .eq("firm_id", me.firmId)
+    .eq("user_id", userId)
+    .eq("is_active", true)
+    .maybeSingle();
+  if (!target) throw new Error("この顧問先を担当する事務所のメンバーではありません");
+  if (target.role === role) return;
+  if (target.role === "admin" && role !== "admin") {
+    const { count } = await admin
+      .from("firm_members")
+      .select("id", { count: "exact", head: true })
+      .eq("firm_id", me.firmId)
+      .eq("role", "admin")
+      .eq("is_active", true);
+    if ((count ?? 0) <= 1) throw new Error("事務所の管理者が1人もいなくなるため、変えられません。先にほかの人を管理者にしてください");
+  }
+  const { error } = await admin.from("firm_members").update({ role }).eq("id", target.id);
+  if (error) throw new Error(error.message);
+}

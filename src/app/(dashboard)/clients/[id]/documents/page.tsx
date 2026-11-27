@@ -1,6 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { AiInbox } from "@/components/ai-inbox/ai-inbox";
+import { pushInboxHandoff } from "@/lib/inbox-handoff";
+import { useClientRole } from "@/lib/use-client-role";
+import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import {
   FileCheck,
@@ -8,15 +11,10 @@ import {
   FileText,
   FileSpreadsheet,
   ClipboardList,
-  UploadCloud,
-  Loader2,
-  X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ReceiptsPageContent } from "../receipts/content";
 import { InvoicesPageContent } from "../invoices/content";
-import { uploadReceipt } from "@/actions/receipt-storage";
-import { processReceiptOcr } from "@/actions/ocr";
 import { runFullRaqtoSync, type RaqtoSyncResult } from "@/actions/raqto-sync";
 import { Button } from "@/components/ui/button";
 import { RefreshCw } from "lucide-react";
@@ -39,16 +37,6 @@ const ORDER_DOC_TYPES = [
   "contract",
 ] as const;
 
-const ACCEPTED_TYPES = ["image/jpeg", "image/png", "application/pdf"];
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB（receipt-storage.ts と同一制限）
-
-type UploadItem = {
-  id: string;
-  name: string;
-  status: "pending" | "uploading" | "error";
-  error?: string;
-};
-
 function SectionHeading({ children }: { children: React.ReactNode }) {
   return (
     <h2 className="text-base font-bold text-foreground border-l-4 border-primary pl-3 mb-4 mt-2">
@@ -62,241 +50,9 @@ function SectionHeading({ children }: { children: React.ReactNode }) {
  * アップロード後はAI-OCRが自動で書類種別（領収書/請求書/受領書/発注書等）と
  * 発行/受領を判定し、該当タブに振り分けられる。
  */
-function DocumentDropzone({ clientId, onUploaded }: { clientId: string; onUploaded: () => void }) {
-  const [dragOver, setDragOver] = useState(false);
-  const [items, setItems] = useState<UploadItem[]>([]);
-  const [uploading, setUploading] = useState(false);
-  const [summary, setSummary] = useState<{ done: number; failed: number } | null>(null);
-  const [ocrError, setOcrError] = useState<string | null>(null);
-  // 読み取りが終わった写真ごとの件数（1枚の写真に何枚のレシートがあったか、合っているかを確かめてもらう）
-  const [readCounts, setReadCounts] = useState<{ file: string; count: number }[]>([]);
-  const inputRef = useRef<HTMLInputElement>(null);
-  // 連続ドロップの同時実行防止は state ではなく ref で判定する
-  //（state はクロージャに古い値が残り、再レンダー前の2回目ドロップをすり抜けるため）
-  const uploadingRef = useRef(false);
-
-  const uploadFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0 || uploadingRef.current) return;
-      uploadingRef.current = true;
-      setSummary(null);
-      setReadCounts([]);
-      setOcrError(null);
-
-      const newItems: UploadItem[] = files.map((f) => ({
-        id: crypto.randomUUID(),
-        name: f.name,
-        status: "pending",
-      }));
-      setItems((prev) => [...prev.filter((p) => p.status === "error"), ...newItems]);
-      setUploading(true);
-
-      let done = 0;
-      let failed = 0;
-
-      // 順次処理（並列実行はVercel Functionタイムアウト/レート制限の原因になるため避ける）
-      for (let i = 0; i < files.length; i++) {
-        let file = files[i];
-        const item = newItems[i];
-
-        // D&D経由では file.type が空になることがある（ネットワーク共有・メールクライアント等）。
-        // その場合は拡張子からMIMEを補完する（サーバー側バリデーションは file.type を見るため）。
-        if (!file.type) {
-          const extMime: Record<string, string> = {
-            pdf: "application/pdf",
-            jpg: "image/jpeg",
-            jpeg: "image/jpeg",
-            png: "image/png",
-          };
-          const inferred = extMime[file.name.split(".").pop()?.toLowerCase() ?? ""];
-          if (inferred) file = new File([file], file.name, { type: inferred });
-        }
-
-        if (!ACCEPTED_TYPES.includes(file.type)) {
-          setItems((prev) =>
-            prev.map((p) => (p.id === item.id ? { ...p, status: "error", error: "対応形式: JPG / PNG / PDF" } : p))
-          );
-          failed++;
-          continue;
-        }
-        if (file.size > MAX_FILE_SIZE) {
-          setItems((prev) =>
-            prev.map((p) => (p.id === item.id ? { ...p, status: "error", error: "10MBを超えています" } : p))
-          );
-          failed++;
-          continue;
-        }
-
-        setItems((prev) =>
-          prev.map((p) => (p.id === item.id ? { ...p, status: "uploading" } : p))
-        );
-
-        try {
-          const formData = new FormData();
-          formData.append("file", file);
-          formData.append("client_id", clientId);
-          const result = await uploadReceipt(formData);
-
-          // OCR・自動分類はバックグラウンド（await しない）。
-          // 完了すると一覧の自動リフレッシュで該当タブに表示される。
-          processReceiptOcr(result.id)
-            .then((r) => {
-              setReadCounts((prev) => [...prev, { file: file.name, count: r.photo_count ?? 1 }]);
-              onUploaded();
-            })
-            .catch((err) => {
-              const msg = err instanceof Error ? err.message : "OCR処理に失敗しました";
-              console.error("OCR/分類エラー:", msg);
-              setOcrError(msg);
-            });
-
-          setItems((prev) => prev.filter((p) => p.id !== item.id));
-          done++;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "アップロードに失敗しました";
-          setItems((prev) =>
-            prev.map((p) => (p.id === item.id ? { ...p, status: "error", error: msg } : p))
-          );
-          failed++;
-        }
-      }
-
-      setSummary({ done, failed });
-      uploadingRef.current = false;
-      setUploading(false);
-      if (done > 0) onUploaded();
-    },
-    [clientId, onUploaded]
-  );
-
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setDragOver(false);
-      if (e.dataTransfer.files) uploadFiles(Array.from(e.dataTransfer.files));
-    },
-    [uploadFiles]
-  );
-
-  const errorItems = items.filter((i) => i.status === "error");
-  const activeItems = items.filter((i) => i.status !== "error");
-
-  return (
-    <div className="mb-6">
-      <div
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setDragOver(true);
-        }}
-        onDragLeave={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          // 子要素への移動でも dragleave が発火するため、ゾーン外に出た時だけ解除する
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setDragOver(false);
-          }
-        }}
-        onDrop={handleDrop}
-        onClick={() => !uploading && inputRef.current?.click()}
-        className={cn(
-          "flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-xl border-2 border-dashed px-4 py-3 text-center transition-colors cursor-pointer",
-          dragOver
-            ? "border-primary bg-primary/5"
-            : "border-border bg-card hover:border-primary/40"
-        )}
-      >
-        <input
-          ref={inputRef}
-          type="file"
-          multiple
-          accept="image/jpeg,image/png,application/pdf"
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files) uploadFiles(Array.from(e.target.files));
-            e.target.value = "";
-          }}
-        />
-        {uploading ? (
-          <Loader2 className="size-6 shrink-0 text-primary animate-spin" />
-        ) : (
-          <UploadCloud className={cn("size-6 shrink-0", dragOver ? "text-primary" : "text-muted-foreground")} />
-        )}
-        {/* 高さを抑えるため、見出しと説明を横に並べる（狭い画面では折り返す） */}
-        <div className="text-left">
-          <div className="text-sm font-bold text-foreground">
-            証憑をドラッグ&ドロップ、またはクリックして選択
-          </div>
-          <p className="text-xs text-muted-foreground">
-            領収書・請求書・受領書・発注書などをAIが自動判別して各タブに振り分けます（JPG / PNG / PDF、10MBまで・複数可）
-          </p>
-        </div>
-        {activeItems.length > 0 && (
-          <div className="w-full text-xs text-muted-foreground">
-            アップロード中... 残り{activeItems.length}件
-          </div>
-        )}
-      </div>
-
-      {summary && (
-        <div className="mt-2 text-xs text-muted-foreground">
-          {summary.done > 0 && (
-            <span>
-              {summary.done}件をアップロードしました。読み取り・自動分類が完了すると該当タブに表示されます（処理中は「処理中」欄で確認できます）。
-            </span>
-          )}
-          {summary.failed > 0 && (
-            <span className="text-destructive ml-2">{summary.failed}件が失敗しました。</span>
-          )}
-        </div>
-      )}
-
-      {readCounts.length > 0 && (
-        <div className="mt-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-1.5 text-xs text-foreground space-y-0.5">
-          {readCounts.map((r, k) => (
-            <p key={k}>
-              「{r.file}」から <b>{r.count}件</b> のレシート・書類を読み取りました。
-              {r.count > 1 && " 写っている枚数と合っているか確かめてください（各証憑の詳細で、写真のどこかを枠で示します）。"}
-            </p>
-          ))}
-        </div>
-      )}
-
-      {ocrError && (
-        <div className="mt-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs text-destructive">
-          読み取り・自動分類でエラーが発生しました: {ocrError}
-          （該当の証憑は「処理中」または「アップロード済」のまま残ります。証憑一覧からOCRを再実行できます）
-        </div>
-      )}
-
-      {errorItems.length > 0 && (
-        <div className="mt-2 space-y-1">
-          {errorItems.map((item) => (
-            <div
-              key={item.id}
-              className="flex flex-wrap items-center justify-between rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs gap-2"
-            >
-              <span className="text-foreground truncate">
-                {item.name}
-                <span className="text-destructive ml-2">{item.error}</span>
-              </span>
-              <button
-                onClick={() => setItems((prev) => prev.filter((p) => p.id !== item.id))}
-                className="text-muted-foreground hover:text-foreground shrink-0 ml-2"
-              >
-                <X className="size-3.5" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function DocumentsPage() {
   const { id } = useParams<{ id: string }>();
+  const clientRole = useClientRole(id);
   const [activeTab, setActiveTab] = useState<DocumentTab>("issued");
   // 「機能を探す」などから ?tab=received のように直接開けるようにする
   useEffect(() => {
@@ -369,15 +125,35 @@ export default function DocumentsPage() {
         </div>
       )}
 
-      {/* ドラッグ&ドロップアップロード（AIが書類種別・発行/受領を自動判定） */}
-      <DocumentDropzone clientId={id} onUploaded={() => setRefreshKey((k) => k + 1)} />
+      {/* 仕訳入力と同じ「AIで取り込む」の箱。何を入れても、AIが種類を見分けて処理する。
+          通帳・カード明細・表の仕訳の候補は、仕訳入力の画面に預けてそこで確かめる */}
+      <div className="mb-6">
+        <AiInbox
+          clientId={id}
+          canWrite={clientRole?.canWrite ?? true}
+          candidatesHref={`/clients/${id}/journals`}
+          onTable={(kind, file, table) => {
+            pushInboxHandoff(id, { type: "table", kind, fileName: file.name, table });
+          }}
+          onStatement={(file, result) => {
+            pushInboxHandoff(id, { type: "statement", fileName: file.name, result });
+          }}
+          onProcessed={() => setRefreshKey((k) => k + 1)}
+        />
+      </div>
 
       {/* Tabs */}
       <div className="flex items-center gap-1 mb-6 overflow-x-auto border-b border-border pb-px">
         {tabs.map((tab) => (
           <button
             key={tab.key}
-            onClick={() => setActiveTab(tab.key)}
+            onClick={() => {
+              setActiveTab(tab.key);
+              // 開いているタブをURLにも残す（仕訳帳へ移って「証憑に戻る」で戻ったとき、同じタブを開くため）
+              const u = new URL(window.location.href);
+              u.searchParams.set("tab", tab.key);
+              window.history.replaceState(window.history.state, "", u.toString());
+            }}
             className={cn(
               "flex items-center gap-1.5 px-4 py-2 text-sm font-bold transition-colors whitespace-nowrap border-b-2 -mb-px cursor-pointer",
               activeTab === tab.key

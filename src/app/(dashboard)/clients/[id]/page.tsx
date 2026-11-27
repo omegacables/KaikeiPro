@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { journalSourceLabel } from "@/lib/journal-source";
 import {
   Receipt,
   Calculator,
@@ -18,6 +19,7 @@ import {
   CheckCircle,
   Clock,
   Home,
+  Settings,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -50,6 +52,8 @@ const menuItems = [
   { href: "bank-transactions", label: "口座取引", icon: Banknote, desc: "銀行口座の取引照合・仕訳連携" },
   { href: "card-transactions", label: "カード取引", icon: CreditCard, desc: "クレジットカードの利用明細・AI仕訳" },
   { href: "partners", label: "取引先管理", icon: Handshake, desc: "得意先・仕入先・インボイス登録" },
+  // 管理者のアカウントでは左のメニューに「マスタ・設定」が出ないので、ここから開けるようにする
+  { href: "settings", label: "設定", icon: Settings, desc: "基本情報・決算月・メンバーと権限など" },
 ];
 
 
@@ -74,7 +78,7 @@ export default async function ClientDetailPage({
     invoice_registration_number: "",
     firm_id: null as string | null,
   };
-  let recentJournals: { date: string; description: string; debit: string; credit: string; amount: number; source: string }[] = [];
+  let recentJournals: { date: string; description: string; debit: string; credit: string; amount: number; source: string; sourceLabel: string }[] = [];
   let firms: { id: string; name: string }[] = [];
   try {
     const [client, allFirms] = await Promise.all([
@@ -100,16 +104,18 @@ export default async function ClientDetailPage({
     if (journals && journals.length > 0) {
       recentJournals = journals.map((j) => {
         const lines = (j as { journal_entry_lines?: Array<{ debit_amount: number; credit_amount: number; accounts?: { name: string } | null }> }).journal_entry_lines ?? [];
-        const debitLine = lines.find((l) => l.debit_amount > 0);
-        const creditLine = lines.find((l) => l.credit_amount > 0);
+        // 複合仕訳でも科目をすべて出す（最初の1行だけだと「支払利息」などが見えなくなる）
+        const names = (side: "debit_amount" | "credit_amount") =>
+          [...new Set(lines.filter((l) => l[side] > 0).map((l) => l.accounts?.name ?? "").filter(Boolean))].join("・") || "-";
         const totalAmount = lines.reduce((s, l) => s + l.debit_amount, 0);
         return {
           date: j.entry_date.replace(/-/g, "/"),
           description: j.description ?? "",
-          debit: debitLine?.accounts?.name ?? "-",
-          credit: creditLine?.accounts?.name ?? "-",
+          debit: names("debit_amount"),
+          credit: names("credit_amount"),
           amount: totalAmount,
           source: j.source,
+          sourceLabel: journalSourceLabel(j.source, (j as { metadata?: unknown }).metadata),
         };
       });
     }
@@ -259,9 +265,8 @@ export default async function ClientDetailPage({
                     ¥{j.amount.toLocaleString()}
                   </td>
                   <td className="px-4 py-3 text-center">
-                    <Badge variant={j.source === "ai" ? "accent" : "muted"}>
-                      {j.source === "ai" ? "AI" : "手動"}
-                    </Badge>
+                    {/* 借入金台帳・請求書などから作った仕訳も「手動」にせず、作った画面の名前を出す */}
+                    <Badge variant={j.source === "ai" ? "accent" : "muted"}>{j.sourceLabel}</Badge>
                   </td>
                 </tr>
               ))}

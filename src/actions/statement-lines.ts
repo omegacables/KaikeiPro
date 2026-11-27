@@ -9,6 +9,8 @@ import {
 } from "@/lib/supabase";
 import { resolveClientIdForRecord, assertRecordsAccess } from "@/lib/authz";
 import { downloadReceiptImage } from "./receipt-storage";
+import { resolvePrintedDate } from "@/lib/printed-date";
+import { toJstDate } from "@/lib/fiscal";
 import type { OcrResult, StatementLine } from "@/types/index";
 
 type DbRow = Record<string, unknown>;
@@ -107,7 +109,7 @@ export async function extractStatementTransactions(
     {
       text: `${isPdf ? "このPDF" : "この画像"}は銀行明細・クレジットカード明細などの「明細書」です。明細に含まれる取引行を全て漏れなく読み取り、以下のJSON形式で返してください。JSONのみ返し、説明文は不要です。
 
-{"statement_subtype":"bank|card|other","lines":[{"date":"YYYY-MM-DD","description":"摘要","amount":金額数値,"direction":"deposit|withdrawal","balance_after":残高数値またはnull,"counterparty":"取引先名またはnull"}]}
+{"statement_subtype":"bank|card|other","lines":[{"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02）","description":"摘要","amount":金額数値,"direction":"deposit|withdrawal","balance_after":残高数値またはnull,"counterparty":"取引先名またはnull"}]}
 
 statement_subtype の判定:
 - bank: 銀行口座の入出金明細（普通預金・当座等）
@@ -115,6 +117,7 @@ statement_subtype の判定:
 - other: 上記以外（電子マネー明細・証券明細等）
 
 各行のルール:
+- date_text: 日付欄の文字を書き換えずにそのまま返す（年が2桁でも補わない）
 - amount: 正の数値（金額の絶対値）で返す
 - direction: 入金/預入/返金は "deposit"、出金/引落/利用/支払は "withdrawal"
 - クレジットカード明細の利用行は通常 "withdrawal"
@@ -155,7 +158,8 @@ statement_subtype の判定:
     return {
       receipt_id: receiptId,
       client_id: receipt.client_id,
-      line_date: (l.date as string) || null,
+      // 年が2桁の通帳（26-03-02 など）を AI が平成と取り違えないよう、印字どおりの文字から年を決める
+      line_date: resolvePrintedDate(l.date, l.date_text, toJstDate(receipt.uploaded_at) || toJstDate(new Date().toISOString())),
       description: (l.description as string) || "",
       amount: signed,
       direction,

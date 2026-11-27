@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   defaultTaxCategory,
+  taxCategoryOnAccountChange,
   taxCategoriesFor,
   taxCategoryAllowed,
   normalizeTaxCategory,
@@ -141,5 +142,45 @@ describe("輸入の消費税の区分", () => {
     expect(taxCategoryAllowed("assets", "仮払消費税", "purchase_10")).toBe(false);
     expect(taxCategoryAllowed("expenses", "租税公課", "purchase_import_10")).toBe(true); // 税込経理
     expect(taxCategoryAllowed("revenue", "売上高", "purchase_10")).toBe(false);
+  });
+});
+
+describe("科目を変えたときの税区分", () => {
+  it("8%軽減のまま会議費に直しても、8%軽減を残す", () => {
+    expect(taxCategoryOnAccountChange("purchase_08_reduced", "expenses", "会議費")).toBe("purchase_08_reduced");
+    expect(taxCategoryOnAccountChange("purchase_10_trans_80", "expenses", "消耗品費")).toBe("purchase_10_trans_80");
+    expect(taxCategoryOnAccountChange("sales_08_reduced", "revenue", "売上高")).toBe("sales_08_reduced");
+  });
+  it("空・非課税・反対側・貸倒れ・輸入の区分は、新しい科目の初期値にする", () => {
+    expect(taxCategoryOnAccountChange("", "expenses", "会議費")).toBe("purchase_10");
+    expect(taxCategoryOnAccountChange(null, "expenses", "会議費")).toBe("purchase_10");
+    expect(taxCategoryOnAccountChange("purchase_exempt", "expenses", "会議費")).toBe("purchase_10");
+    expect(taxCategoryOnAccountChange("purchase_08_reduced", "revenue", "売上高")).toBe("sales_10");
+    expect(taxCategoryOnAccountChange("bad_debt_08", "expenses", "消耗品費")).toBe("purchase_10");
+    expect(taxCategoryOnAccountChange("purchase_import_08", "expenses", "消耗品費")).toBe("purchase_10");
+  });
+  it("新しい科目が非課税・不課税・資産なら、その初期値にする", () => {
+    expect(taxCategoryOnAccountChange("purchase_08_reduced", "expenses", "給料手当")).toBe(defaultTaxCategory("expenses", "給料手当"));
+    expect(taxCategoryOnAccountChange("purchase_08_reduced", "expenses", "租税公課")).toBe("purchase_out_of_scope");
+    expect(taxCategoryOnAccountChange("purchase_08_reduced", "assets", "現金")).toBeNull();
+  });
+});
+
+describe("固定資産の科目の税区分", () => {
+  it("建物・車両・器具備品・ソフトウェアの行では、仕入の税区分（輸入・貸倒れを除く）を選べる", () => {
+    const codes = taxCategoriesFor("assets", "車両運搬具").map((c) => c.code);
+    expect(codes).toContain("purchase_10");
+    expect(codes).toContain("purchase_08_reduced");
+    expect(codes.some((c) => c.startsWith("sales"))).toBe(false);
+    expect(taxCategoriesFor("assets", "ソフトウェア").length).toBeGreaterThan(0);
+    expect(taxCategoriesFor("assets", "普通預金")).toEqual([]);
+    expect(taxCategoriesFor("assets", "土地")).toEqual([]);
+  });
+  it("最初の税区分は、買った（借方の）行だけ課税仕入10%。減価償却・売却で減らす貸方の行には付けない", () => {
+    expect(defaultTaxCategory("assets", "器具備品", "debit")).toBe("purchase_10");
+    expect(defaultTaxCategory("assets", "器具備品", "credit")).toBeNull();
+    expect(defaultTaxCategory("assets", "器具備品")).toBeNull();
+    expect(taxCategoryOnAccountChange(null, "assets", "車両運搬具", "debit")).toBe("purchase_10");
+    expect(defaultTaxCategory("expenses", "消耗品費", "credit")).toBe("purchase_10");
   });
 });

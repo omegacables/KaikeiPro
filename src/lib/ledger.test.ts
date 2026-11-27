@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { breakdownLedger, buildLedger, summarizeBySubAccount, withMonthlyTotals, type LedgerLine } from "@/lib/ledger";
+import { breakdownLedger, buildLedger, journalUsesAccount, summarizeBySubAccount, withMonthlyTotals, type LedgerLine } from "@/lib/ledger";
 
 let n = 0;
 const line = (date: string, debit: number, credit: number, over: Partial<LedgerLine> = {}): LedgerLine => ({
@@ -156,5 +156,24 @@ describe("内訳（相手先別・税区分別）", () => {
       ["purchase_10", 7000],
       ["purchase_8_reduced", 300],
     ]);
+  });
+});
+
+describe("journalUsesAccount", () => {
+  // 借入金の返済（元金と利息を同時に払う複合仕訳）
+  const repay = {
+    lines: [
+      { debitAccount: "長期借入金", creditAccount: "普通預金" },
+      { debitAccount: "支払利息", creditAccount: "" },
+    ],
+  };
+  it("複合仕訳でも、どの行の科目でも見つかる", () => {
+    expect(journalUsesAccount(repay, "長期借入金")).toBe(true);
+    expect(journalUsesAccount(repay, "支払利息")).toBe(true);
+    expect(journalUsesAccount(repay, "普通預金")).toBe(true);
+  });
+  it("名前の一部や、使っていない科目では見つからない", () => {
+    expect(journalUsesAccount(repay, "借入金")).toBe(false);
+    expect(journalUsesAccount(repay, "現金")).toBe(false);
   });
 });

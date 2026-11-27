@@ -20,10 +20,9 @@ import {
 import { summarizeByTaxCategory, taxCodeOfLine, lineTaxAmounts, type TaxBookRow } from "@/lib/tax-book";
 import { loadExclusiveEntries, toTaxBookLines } from "@/lib/tax-exclusive";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { taxCategoryInfo, TAX_CATEGORY_LIST } from "@/lib/tax-category";
+import { taxCategoryInfo } from "@/lib/tax-category";
 
 /** 輸入の消費税の税区分（仮払消費税の行にも付く） */
-const IMPORT_CODES = TAX_CATEGORY_LIST.filter((c) => c.importTax).map((c) => c.code);
 
 type Admin = ReturnType<typeof createAdminSupabaseClient>;
 
@@ -359,10 +358,11 @@ export async function getTaxCategoryBook(
         .gte("journal_entries.entry_date", dateFrom)
         .lte("journal_entries.entry_date", dateTo)
         .in("accounts.account_categories.type", types);
-      if (importOnly) q = q.in("tax_category", IMPORT_CODES);
+      // 資産の行は、税区分の付いたもの（輸入の消費税・固定資産を買った行）だけ
+      if (importOnly) q = q.not("tax_category", "is", null);
       return q.range(from, to) as unknown as PromiseLike<{ data: Raw[] | null; error: { message: string } | null }>;
     });
-  // 収益・費用の行と、税抜経理で輸入の消費税を立てた仮払消費税（資産）の行
+  // 収益・費用の行と、資産の行のうち税区分の付いたもの（輸入の消費税の仮払消費税・固定資産を買った行）
   const [plRaw, importRaw] = await Promise.all([query(["revenue", "expenses"], false), query(["assets"], true)]);
   const raw = [...plRaw, ...importRaw];
   const subNames = await subAccountNames(admin, clientId);
@@ -372,6 +372,7 @@ export async function getTaxCategoryBook(
     raw.map((l) => ({
       entryId: l.journal_entry_id,
       accountType: l.accounts?.account_categories?.type ?? "",
+      accountName: l.accounts?.name ?? null,
       taxCategory: l.tax_category,
       taxRate: l.tax_rate,
       debit: Number(l.debit_amount) || 0,

@@ -6,6 +6,7 @@
  *   1. その仕訳から作った請求書の取引先（invoices.journal_entry_id）
  *   2. 仕訳に記録された取引先名（metadata.partner_name。Raqto連携の発注など）
  *   3. 入金消込で作った仕訳の摘要「入金消込: 取引先名」
+ *   4. 仕訳のもとになった受け取った書類（請求書・レシート）からAIが読んだ発行元の名前（買掛金の行だけ）
  * 判断できない行は触らない（推測で別の相手先に付けると残高が狂うため）。
  * 締めた会計年度の仕訳は変更できないので飛ばす。
  *
@@ -110,13 +111,14 @@ export async function assignPartnerSubAccounts(
       entry_date: string;
       description: string | null;
       metadata: { partner_name?: string } | null;
+      receipt_id: string | null;
     };
   };
   const lines: Line[] = [];
   for (let from = 0; ; from += 1000) {
     let q = db
       .from("journal_entry_lines")
-      .select("id, account_id, journal_entry_id, journal_entries!inner ( client_id, entry_date, description, metadata )")
+      .select("id, account_id, journal_entry_id, journal_entries!inner ( client_id, entry_date, description, metadata, receipt_id )")
       .eq("journal_entries.client_id", clientId)
       .in("account_id", accountIds)
       .is("sub_account_id", null);
@@ -141,6 +143,21 @@ export async function assignPartnerSubAccounts(
       if (r.business_partner_id) invoicePartner.set(r.journal_entry_id as string, r.business_partner_id as string);
     }
   }
+  // 受け取った書類の発行元（AIが読み取った名前）。買掛金の相手先の手がかりにする
+  const payableIds = new Set((accounts ?? []).filter((a) => a.name === "買掛金").map((a) => a.id as string));
+  const receiptIds = [...new Set(lines.filter((l) => payableIds.has(l.account_id)).map((l) => l.journal_entries.receipt_id).filter(Boolean))] as string[];
+  const vendorOfReceipt = new Map<string, string>();
+  for (let i = 0; i < receiptIds.length; i += 100) {
+    const { data } = await db
+      .from("receipts")
+      .select("id, direction, ocr_result")
+      .eq("client_id", clientId)
+      .in("id", receiptIds.slice(i, i + 100));
+    for (const r of data ?? []) {
+      const vendor = (r.ocr_result as { vendor_name?: string } | null)?.vendor_name;
+      if (r.direction === "received" && vendor) vendorOfReceipt.set(r.id as string, vendor);
+    }
+  }
   const { data: partners } = await db.from("business_partners").select("id, name, aliases").eq("client_id", clientId);
   const partnerById = new Map((partners ?? []).map((p) => [p.id as string, { id: p.id as string, name: p.name as string }]));
   const byName = partnerByNameIndex((partners ?? []) as { id: string; name: string; aliases: string[] | null }[]);
@@ -159,7 +176,8 @@ export async function assignPartnerSubAccounts(
     const partner =
       (fromInvoice ? partnerById.get(fromInvoice) ?? null : null) ??
       byName(l.journal_entries.metadata?.partner_name) ??
-      byName(partnerNameFromPaymentDescription(l.journal_entries.description));
+      byName(partnerNameFromPaymentDescription(l.journal_entries.description)) ??
+      (payableIds.has(l.account_id) && l.journal_entries.receipt_id ? byName(vendorOfReceipt.get(l.journal_entries.receipt_id)) : null);
     if (!partner) {
       result.unknown++;
       continue;

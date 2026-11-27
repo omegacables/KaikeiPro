@@ -1,8 +1,10 @@
 "use client";
 
+import { CardRegisterForm } from "@/components/cards/card-register-form";
 import { useState, useEffect, useCallback, use } from "react";
 import {
   CreditCard,
+  Plus,
   Download,
   CheckCircle,
   AlertCircle,
@@ -13,6 +15,7 @@ import {
   Bot,
   Sparkles,
   Calendar,
+  Upload,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -28,10 +31,13 @@ import {
   autoCreateJournalFromCardTransaction,
   autoCreateJournalsFromCardTransactions,
 } from "@/actions/ai-journal";
-import { formatCurrency } from "@/lib/utils";
+import { cn, formatCurrency } from "@/lib/utils";
+import { parseCardStatement } from "@/lib/card-statement";
+import { decodeText } from "@/lib/payroll-file";
 import { DateInput } from "@/components/ui/date-input";
 import { MonthInput } from "@/components/ui/month-input";
 import { handleBarKeyNav } from "@/lib/key-nav";
+import { IconButton } from "@/components/ui/icon-button";
 
 type CardAccountInfo = {
   id: string;
@@ -73,6 +79,11 @@ const installmentLabel: Record<string, string> = {
 
 type FilterType = "all" | "unmatched" | "matched" | "ignored";
 
+/** カードの表示名。カード会社が「その他」のときは、カード名だけを出す */
+function cardLabel(c: { card_company: string; card_name: string }): string {
+  return c.card_company === "other" ? c.card_name : `${c.card_company} ${c.card_name}`;
+}
+
 export default function CardTransactionsPage({
   params,
 }: {
@@ -88,8 +99,10 @@ export default function CardTransactionsPage({
   const [updating, setUpdating] = useState<string | null>(null);
   const [showImportForm, setShowImportForm] = useState(false);
   const [importCardId, setImportCardId] = useState<string>("");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [csvText, setCsvText] = useState("");
   const [importing, setImporting] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const [parsedRows, setParsedRows] = useState<{ date: string; description: string; amount: number }[]>([]);
   const [aiProcessing, setAiProcessing] = useState<string | null>(null);
   const [bulkAiProcessing, setBulkAiProcessing] = useState(false);
@@ -99,30 +112,23 @@ export default function CardTransactionsPage({
   const [paymentDate, setPaymentDate] = useState("");
   const [paymentProcessing, setPaymentProcessing] = useState(false);
 
-  const parseCSV = (text: string) => {
-    const lines = text.trim().split("\n").filter((l) => l.trim());
-    const rows: { date: string; description: string; amount: number }[] = [];
-    for (const line of lines) {
-      const cols = line.split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
-      if (cols.length >= 3) {
-        const date = cols[0];
-        const description = cols[1];
-        const amount = Number(cols[2]) || 0;
-        if (date && description) {
-          rows.push({ date, description, amount });
-        }
-      }
-    }
-    setParsedRows(rows);
+  // 貼り付けた文字・選んだファイルを読む（カンマ区切りのほか、Numbers・Excel からコピーしたタブ区切りも読める）
+  const parseCSV = (text: string) => setParsedRows(parseCardStatement(text));
+
+  const handleCsvFile = async (file: File | undefined) => {
+    if (!file) return;
+    const text = decodeText(new Uint8Array(await file.arrayBuffer()));
+    setCsvText(text);
+    parseCSV(text);
   };
+
+  const [showCardRegister, setShowCardRegister] = useState(false);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [cards, txns] = await Promise.all([
-        getCardAccounts(id),
-        getCardTransactionsByClient(id),
-      ]);
+      // カードの一覧は、取引の読み込みに失敗しても出す（取込の対象カードを選べなくならないように）
+      const cards = await getCardAccounts(id);
       setCardAccountsList(
         cards.map((c) => ({
           id: c.id,
@@ -131,9 +137,12 @@ export default function CardTransactionsPage({
           card_number_masked: c.card_number_masked,
         }))
       );
-      setTransactions(txns as unknown as TransactionRow[]);
-    } catch {
-      // DB not available
+      // カードが1枚だけなら、取込の対象カードを最初から選んでおく
+      if (cards.length === 1) setImportCardId((prev) => prev || cards[0].id);
+      setTransactions((await getCardTransactionsByClient(id)) as unknown as TransactionRow[]);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : "カードの情報を読み込めませんでした");
     } finally {
       setLoading(false);
     }
@@ -274,7 +283,11 @@ export default function CardTransactionsPage({
             クレジットカード利用明細の取込・AI自動仕訳
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => setShowCardRegister((v) => !v)}>
+            <Plus className="size-4" />
+            カードを登録
+          </Button>
           <Button variant="outline" onClick={() => setShowPaymentForm((v) => !v)}>
             <Calendar className="size-4" />
             月次引き落とし仕訳
@@ -286,6 +299,21 @@ export default function CardTransactionsPage({
         </div>
       </div>
 
+      {/* カードの登録（会社ごとのものなので、この画面から登録できるようにする） */}
+      {showCardRegister && (
+        <div className="mb-6">
+          <CardRegisterForm
+            clientId={id}
+            onCancel={() => setShowCardRegister(false)}
+            onCreated={async (cardId) => {
+              setShowCardRegister(false);
+              await fetchData();
+              setImportCardId(cardId);
+            }}
+          />
+        </div>
+      )}
+
       {/* Payment form */}
       {showPaymentForm && (
         <Card className="mb-6 border-primary/30 p-6">
@@ -294,9 +322,9 @@ export default function CardTransactionsPage({
               <Calendar className="size-5 text-primary" />
               月次引き落とし仕訳（未払金 / 普通預金）
             </h3>
-            <button onClick={() => setShowPaymentForm(false)} className="text-muted-foreground hover:text-foreground">
+            <IconButton unstyled label="閉じる" onClick={() => setShowPaymentForm(false)} className="text-muted-foreground hover:text-foreground">
               <X className="size-4" />
-            </button>
+            </IconButton>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4" onKeyDown={handleBarKeyNav}>
             <div>
@@ -309,7 +337,7 @@ export default function CardTransactionsPage({
                 <option value="">選択...</option>
                 {cardAccountsList.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.card_company} {c.card_name}
+                    {cardLabel(c)}
                   </option>
                 ))}
               </select>
@@ -344,34 +372,90 @@ export default function CardTransactionsPage({
 
       {/* Import form */}
       {showImportForm && (
-        <Card className="mb-6 border-primary/30 p-6">
+        <Card
+          className={cn("mb-6 border-primary/30 p-6", dragOver && "ring-2 ring-primary bg-primary/5")}
+          // ファイルをこの枠に落としても「CSVファイルを選ぶ」と同じように読む
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes("Files")) return;
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false);
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            setDragOver(false);
+            handleCsvFile(e.dataTransfer.files[0]);
+          }}
+        >
           <div className="flex flex-wrap items-center justify-between mb-4 gap-2">
             <h3 className="text-lg font-bold text-foreground flex items-center gap-2">
               <FileText className="size-5 text-primary" />
               CSVデータ取込
             </h3>
-            <button onClick={() => setShowImportForm(false)} className="text-muted-foreground hover:text-foreground">
+            <IconButton unstyled label="閉じる" onClick={() => setShowImportForm(false)} className="text-muted-foreground hover:text-foreground">
               <X className="size-4" />
-            </button>
+            </IconButton>
           </div>
           <div className="mb-3">
-            <label className="text-xs text-muted-foreground font-bold mr-2">対象カード:</label>
-            <select
-              value={importCardId}
-              onChange={(e) => setImportCardId(e.target.value)}
-              className="px-3 py-1.5 rounded-lg border border-border bg-card text-foreground text-sm"
-            >
-              <option value="">カードを選択...</option>
-              {cardAccountsList.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.card_company} {c.card_name} ({c.card_number_masked})
-                </option>
-              ))}
-            </select>
+            <p className="text-xs text-muted-foreground font-bold mb-1.5">対象カード（押して選ぶ）</p>
+            {loading && cardAccountsList.length === 0 ? (
+              <p className="text-sm text-muted-foreground inline-flex items-center gap-1.5">
+                <Loader2 className="size-4 animate-spin" />
+                カードを読み込み中…
+              </p>
+            ) : loadError ? (
+              <p className="text-sm text-destructive">カードを読み込めませんでした（{loadError}）。ページを読み込み直してください。</p>
+            ) : cardAccountsList.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                カードが登録されていません。
+                <button type="button" onClick={() => setShowCardRegister(true)} className="ml-1 font-bold text-primary underline underline-offset-2">
+                  カードを登録する
+                </button>
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="対象カード">
+                {cardAccountsList.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={importCardId === c.id}
+                    onClick={() => setImportCardId(c.id)}
+                    className={cn(
+                      "px-3 py-1.5 rounded-lg border text-sm transition-colors cursor-pointer",
+                      importCardId === c.id
+                        ? "border-primary bg-primary/15 text-foreground font-bold"
+                        : "border-border bg-card text-muted-foreground hover:bg-muted/40"
+                    )}
+                  >
+                    {importCardId === c.id && <CheckCircle className="inline size-4 mr-1 -mt-0.5 text-primary" />}
+                    {cardLabel(c)}（{c.card_number_masked.slice(-4)}）
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-          <p className="text-sm text-muted-foreground mb-3">
-            CSV形式（利用日,利用店舗,利用金額）のデータを貼り付けてください。
-          </p>
+          <div className="flex flex-wrap items-center gap-3 mb-3">
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card text-sm font-bold cursor-pointer hover:bg-muted/40">
+              <Upload className="size-4" />
+              CSVファイルを選ぶ
+              <input
+                type="file"
+                accept=".csv,.txt,.tsv,text/csv,text/plain"
+                className="sr-only"
+                onChange={(e) => {
+                  handleCsvFile(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <p className="text-sm text-muted-foreground">
+              ファイルをこの枠にドラッグしても読めます。または、利用日・利用店舗・利用金額の3列を下に貼り付けてください（Numbers や Excel からコピーした表もそのまま貼れます）。
+            </p>
+          </div>
           <textarea
             value={csvText}
             onChange={(e) => {
@@ -485,7 +569,7 @@ export default function CardTransactionsPage({
                 : "bg-muted/20 text-muted-foreground hover:bg-muted/40"
             }`}
           >
-            {c.card_company} {c.card_name}
+            {cardLabel(c)}
           </button>
         ))}
       </div>

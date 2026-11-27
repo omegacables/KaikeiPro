@@ -1,5 +1,8 @@
 "use client";
 
+import { ReceiptIntegrityBadge } from "@/components/receipt-integrity-badge";
+import { journalHref } from "@/lib/journal-link";
+import { JournalLink, currentPathWithQuery } from "@/components/journal/journal-link";
 import { useState, useEffect, useRef } from "react";
 import { IconButton } from "@/components/ui/icon-button";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -36,7 +39,7 @@ import {
 import { Card, CardContent } from "@/components/ui/card";
 import { AmountInput } from "@/components/ui/amount-input";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import { useData } from "@/lib/use-data";
 import {
@@ -114,6 +117,9 @@ interface ReceiptData {
   needsReview: boolean;
   /** この証憑から作った仕訳。あれば一覧で選んだとき仕訳帳で開く */
   journal: { id: string; date: string } | null;
+  /** 取り込んだときのファイルの指紋（電子帳簿保存法の「改ざんしていない」確かめに使う） */
+  fileHash?: string | null;
+  hashVerifiedAt?: string | null;
   // 多通貨
   currency?: string;
   originalAmount?: number;
@@ -304,6 +310,8 @@ export function ReceiptsPageContent({
             ocrConfidence: typeof ocr?.confidence === "number" ? ocr.confidence : undefined,
             folderId: (r as { folder_id?: string | null }).folder_id ?? null,
             uploadedAt: r.uploaded_at,
+            fileHash: (r as { file_hash?: string | null }).file_hash ?? null,
+            hashVerifiedAt: (r as { hash_verified_at?: string | null }).hash_verified_at ?? null,
             box: ocr?.box,
             photoIndex: ocr?.photo_index,
           };
@@ -338,7 +346,8 @@ export function ReceiptsPageContent({
   // 一覧で選んだとき: 仕訳があれば仕訳帳でその仕訳を開く。まだ無ければ詳細（AI読み取り・仕訳の作成）を開く。
   // 画像だけ見たいときは目のボタン、または仕訳の詳細の「証憑」ボタンから
   const openReceipt = (r: ReceiptData) => {
-    if (r.journal) router.push(`/clients/${id}/ledgers?tab=journal&entry=${r.journal.id}&date=${r.journal.date}`);
+    // 仕訳帳の上に「← 証憑に戻る」を出すため、いまの画面（タブ込み）を戻り先として渡す
+    if (r.journal) router.push(journalHref(id, r.journal.id, r.journal.date, currentPathWithQuery()));
     else setSelectedReceipt(r.id);
   };
   const [updatingStatus, setUpdatingStatus] = useState(false);
@@ -896,7 +905,7 @@ export function ReceiptsPageContent({
             />
           </div>
           <div className="flex items-center border border-border rounded-lg overflow-hidden">
-            <button
+            <IconButton unstyled label="画像を並べて表示"
               onClick={() => chooseViewMode("grid")}
               className={cn(
                 "p-2 transition-colors cursor-pointer",
@@ -906,8 +915,8 @@ export function ReceiptsPageContent({
               )}
             >
               <Grid3X3 className="size-4" />
-            </button>
-            <button
+            </IconButton>
+            <IconButton unstyled label="表で一覧表示"
               onClick={() => chooseViewMode("list")}
               className={cn(
                 "p-2 transition-colors cursor-pointer",
@@ -917,7 +926,7 @@ export function ReceiptsPageContent({
               )}
             >
               <List className="size-4" />
-            </button>
+            </IconButton>
           </div>
         </div>
       </div>
@@ -1311,13 +1320,13 @@ export function ReceiptsPageContent({
                         </IconButton>
                       </td>
                       <td className="px-2 py-3">
-                        <button
+                        <IconButton unstyled label="削除する"
                           onClick={(e) => { e.stopPropagation(); handleDelete(receipt.id); }}
                           disabled={deletingId === receipt.id}
                           className="text-muted-foreground hover:text-destructive transition-colors disabled:opacity-50"
                         >
                           {deletingId === receipt.id ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                        </button>
+                        </IconButton>
                       </td>
                     </tr>
                   );
@@ -1361,12 +1370,12 @@ export function ReceiptsPageContent({
               <h3 className="text-lg font-bold text-foreground">
                 {selectedData.documentType === "statement" ? "明細書詳細" : "領収書詳細"}
               </h3>
-              <button
+              <IconButton unstyled label="閉じる"
                 onClick={() => setSelectedReceipt(null)}
                 className="text-muted-foreground hover:text-foreground"
               >
                 <X className="size-5" />
-              </button>
+              </IconButton>
             </div>
 
             <div className="px-6 py-6 space-y-6">
@@ -1524,7 +1533,7 @@ export function ReceiptsPageContent({
                 <div className="space-y-3 bg-muted/10 rounded-lg p-4 border border-primary/20" onKeyDown={handleBarKeyNav}>
                   <div className="flex flex-wrap items-center justify-between mb-1 gap-2">
                     <h4 className="text-sm font-bold text-primary flex items-center gap-1"><Pencil className="size-3.5" /> OCR結果を編集</h4>
-                    <button onClick={() => setEditingOcr(false)} className="text-muted-foreground hover:text-foreground"><X className="size-4" /></button>
+                    <IconButton unstyled label="編集をやめる" onClick={() => setEditingOcr(false)} className="text-muted-foreground hover:text-foreground"><X className="size-4" /></IconButton>
                   </div>
                   <div>
                     <label className="text-xs text-muted-foreground">取引先</label>
@@ -1754,6 +1763,18 @@ export function ReceiptsPageContent({
                 </div>
               )}
 
+              {/* 電子帳簿保存法: 取り込んだあと画像が書き換えられていないかの印。「検証」で今の画像と指紋を照らし合わせる */}
+              <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4 text-sm">
+                <span className="font-bold text-foreground">改ざんの確認</span>
+                <ReceiptIntegrityBadge
+                  receiptId={selectedData.id}
+                  fileHash={selectedData.fileHash ?? null}
+                  hashVerifiedAt={selectedData.hashVerifiedAt ?? null}
+                  showVerifyButton
+                />
+                <span className="text-xs text-muted-foreground">取り込んだときの画像から変わっていないかを確かめます（電子帳簿保存法）</span>
+              </div>
+
               {/* Document preview (Raqto source info) */}
               {selectedData.ocrRaw?.source === "raqto" && (
                 <div className="border-t border-border pt-4">
@@ -1926,13 +1947,12 @@ export function ReceiptsPageContent({
                             {approvingSuggestion ? <Loader2 className="size-4 mr-1 animate-spin" /> : <BookOpen className="size-4 mr-1" />}
                             仕訳を作成
                           </Button>
-                          <Button
-                            variant="ghost"
+                          <IconButton unstyled label="AIで仕訳の案を作り直す" className={buttonVariants({ variant: "ghost" })}
                             onClick={() => handleGenerateSuggestion(selectedData.id)}
                             disabled={generatingSuggestion}
                           >
                             {generatingSuggestion ? <Loader2 className="size-4 animate-spin" /> : <ScanLine className="size-4" />}
-                          </Button>
+                          </IconButton>
                         </div>
                       )}
                     </div>
@@ -2280,22 +2300,20 @@ function StatementLinesSection({
                       </td>
                       <td className="px-2 py-2 text-center">
                         {l.status === "pending" && (
-                          <button
+                          <IconButton unstyled label="除外する"
                             onClick={() => handleIgnore(l.id, true)}
-                            title="除外"
                             className="text-muted-foreground hover:text-destructive"
                           >
                             <Ban className="size-3.5" />
-                          </button>
+                          </IconButton>
                         )}
                         {l.status === "ignored" && (
-                          <button
+                          <IconButton unstyled label="除外を解除する"
                             onClick={() => handleIgnore(l.id, false)}
-                            title="除外を解除"
                             className="text-muted-foreground hover:text-primary"
                           >
                             <RefreshCw className="size-3.5" />
-                          </button>
+                          </IconButton>
                         )}
                       </td>
                     </tr>
@@ -2331,8 +2349,10 @@ function ReceiptJournalLinks({ clientId, receiptId }: { clientId: string; receip
       <ul className="space-y-1.5">
         {entries.map((e) => (
           <li key={e.id}>
-            <Link
-              href={`/clients/${clientId}/ledgers?tab=journal&entry=${e.id}&date=${e.entryDate}`}
+            <JournalLink
+              clientId={clientId}
+              entryId={e.id}
+              date={e.entryDate}
               className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm hover:bg-primary/5 hover:border-primary/40"
               title="仕訳帳で開く（仕訳の詳細から科目をクリックすると総勘定元帳へ移れます）"
             >
@@ -2341,7 +2361,7 @@ function ReceiptJournalLinks({ clientId, receiptId }: { clientId: string; receip
               <span className="truncate flex-1">{e.description}</span>
               {e.needsReview && <Badge variant="warning">要確認</Badge>}
               <span className="text-xs text-primary whitespace-nowrap">仕訳帳で開く →</span>
-            </Link>
+            </JournalLink>
           </li>
         ))}
       </ul>

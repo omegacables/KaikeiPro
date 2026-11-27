@@ -34,6 +34,7 @@ import { BankSelectModal } from "@/components/bank-select-modal";
 import type { JapanBank } from "@/lib/japan-banks";
 import { DateInput } from "@/components/ui/date-input";
 import { handleBarKeyNav } from "@/lib/key-nav";
+import { IconButton } from "@/components/ui/icon-button";
 
 type UnmatchedPayment = {
   id: string;
@@ -444,12 +445,12 @@ export default function PaymentsPage() {
                 AI解析
               </span>
             </h3>
-            <button
+            <IconButton unstyled label="閉じる"
               onClick={() => { setShowImport(false); clearImport(); }}
               className="text-muted-foreground hover:text-foreground"
             >
               <X className="size-4" />
-            </button>
+            </IconButton>
           </div>
 
           {/* 取込口座の選択（INVOY風: 全銀マスタから検索して口座を作成） */}
@@ -508,9 +509,9 @@ export default function PaymentsPage() {
                 {!importAnalyzing && deposits.length > 0 && ` / ${deposits.length}件の入金候補`}
               </p>
               {!importAnalyzing && !importing && (
-                <button onClick={clearImport} className="text-muted-foreground hover:text-foreground">
+                <IconButton unstyled label="選んだファイルを外す" onClick={clearImport} className="text-muted-foreground hover:text-foreground">
                   <X className="size-4" />
-                </button>
+                </IconButton>
               )}
             </div>
           )}

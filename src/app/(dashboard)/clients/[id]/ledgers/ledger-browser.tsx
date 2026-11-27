@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef, useMemo, Fragment } from "rea
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import {
+  ArrowLeft,
   BookOpen,
   FileText,
   FileSpreadsheet,
@@ -19,22 +20,27 @@ import {
   Wallet,
   ImageIcon,
   Trash2,
+  Lock,
   Landmark,
   Building2,
   Car,
   Monitor,
   Code2,
   Percent,
+  AlertTriangle,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import { downloadCSV, printPage } from "@/lib/export";
-import { getJournalLedger, type JournalLedgerRow } from "@/actions/ledgers";
+import { getJournalLedger, getLatestJournalDate, type JournalLedgerRow } from "@/actions/ledgers";
 import { getSubAccounts, type SubAccount } from "@/actions/sub-accounts";
 import { JournalEntryPanel } from "@/components/journal/journal-entry-panel";
 import { TaxBadge } from "@/components/journal/tax-badge";
 import { handleBarKeyNav } from "@/lib/key-nav";
+import { journalUsesAccount } from "@/lib/ledger";
+import { backTarget } from "@/lib/journal-link";
+import { journalLineCsvRows, JOURNAL_LINE_CSV_HEADERS } from "@/lib/journal-csv-export";
 import { DateInput } from "@/components/ui/date-input";
 import { GeneralLedgerView, type CsvSpec } from "@/components/ledgers/general-ledger-view";
 import { SubLedgerView } from "@/components/ledgers/sub-ledger-view";
@@ -44,16 +50,20 @@ import { Badge } from "@/components/ui/badge";
 import { AccountLookup } from "@/components/ui/account-lookup";
 import { getAccounts } from "@/actions/accounts";
 import { getClient } from "@/actions/clients";
-import { fiscalPeriodOptions, toJstDate, type FiscalPeriodRow } from "@/lib/fiscal";
+import { fiscalPeriodContaining, fiscalPeriodOptions, toJstDate, type FiscalPeriodRow } from "@/lib/fiscal";
 import { getFiscalPeriodRows } from "@/actions/fiscal-month";
 import { beginLoad, endLoad } from "@/lib/loading-bus";
 import { getReceiptImageUrl } from "@/actions/receipt-storage";
 import { deleteJournalEntries, getDescriptionSuggestions } from "@/actions/journals";
 import { getReceipt } from "@/actions/receipts";
 import { getDepreciationBook, type DepreciationAsset } from "@/actions/assets";
+import { getLockedPeriods } from "@/actions/closing";
+import { isInLockedPeriod, type LockedPeriod } from "@/lib/locked-period";
 import type { Database } from "@/types/database";
 import { getAgingReport, type AgingReportRow, type AgingBuckets } from "@/actions/invoices";
 import { MonthInput } from "@/components/ui/month-input";
+import { IconButton } from "@/components/ui/icon-button";
+import { HoverTip } from "@/components/ui/hover-tip";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -101,8 +111,10 @@ const sourceConfig: Record<JournalSource, { label: string; variant: "muted" | "s
   closing: { label: "決算", variant: "warning", icon: Package },
 };
 
-function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, selectedIds, onToggleSelect, onToggleSelectAll }: {
+function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, selectedIds, onToggleSelect, onToggleSelectAll, isLocked = () => false }: {
   data: JournalLedgerRow[];
+  /** 締めた会計年度の仕訳か（削除のボタンと選択のチェックを出さない） */
+  isLocked?: (date: string) => boolean;
   onRowClick?: (row: JournalLedgerRow) => void;
   onReceiptClick?: (receiptId: string) => void;
   onDelete?: (journalEntryId: string) => void;
@@ -110,8 +122,11 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
   onToggleSelect: (journalEntryId: string) => void;
   onToggleSelectAll: () => void;
 }) {
-  const grandDebit = data.reduce((s, r) => s + r.debitAmount, 0);
-  const grandCredit = data.reduce((s, r) => s + r.creditAmount, 0);
+  // 要確認の仕訳は、試算表と同じく合計に入れない
+  const confirmed = data.filter((r) => !r.needsReview);
+  const reviewCount = data.length - confirmed.length;
+  const grandDebit = confirmed.reduce((s, r) => s + r.debitAmount, 0);
+  const grandCredit = confirmed.reduce((s, r) => s + r.creditAmount, 0);
 
   if (data.length === 0) {
     return (
@@ -122,6 +137,16 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
   }
 
   return (
+    <>
+    {reviewCount > 0 && (
+      <div className="mb-3 flex items-start gap-2 p-3 rounded-lg bg-warning/10 border border-warning/30 text-sm text-foreground">
+        <AlertTriangle className="size-4 text-warning shrink-0 mt-0.5" />
+        <span>
+          「要確認」の仕訳が{reviewCount}件あります。まだ合計や試算表には入っていません。
+          行を押して内容を確かめ、「修正する」→「保存する」を押すと要確認が外れます。
+        </span>
+      </div>
+    )}
     <Card className="overflow-hidden">
       <div className="overflow-x-auto">
         <table className="w-full text-xs [&_th]:!py-1 [&_th]:!px-2 [&_td]:!py-1 [&_td]:!px-2">
@@ -130,7 +155,8 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
               <th rowSpan={2} className="text-center px-2 py-2 border-r border-border w-[40px]">
                 <input
                   type="checkbox"
-                  checked={data.length > 0 && selectedIds.size === data.length}
+                  checked={data.length > 0 && selectedIds.size > 0 && selectedIds.size === data.filter((r) => !isLocked(r.date)).length}
+                  disabled={data.every((r) => isLocked(r.date))}
                   onChange={(e) => { e.stopPropagation(); onToggleSelectAll(); }}
                   className="size-3.5 cursor-pointer"
                 />
@@ -163,7 +189,9 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
             {data.map((entry) => {
               const rows = entry.lines;
               const rowCount = rows.length || 1;
-              const src = sourceConfig[entry.source as JournalSource];
+              // 色と絵は source で決め、名前は作った画面（請求書・給与など）が分かればそれを出す。
+              // 借入金・定期仕訳など、ここに無い source も印を出す
+              const src = sourceConfig[entry.source as JournalSource] ?? { label: "", variant: "default" as const, icon: Package };
 
               return (
                 <Fragment key={entry.journalEntryId}>
@@ -173,7 +201,7 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
                       onClick={() => onRowClick?.(entry)}
                     >
                       <td className="px-2 py-1.5 text-center border-r border-border" onClick={(e) => e.stopPropagation()}>
-                        <input type="checkbox" checked={selectedIds.has(entry.journalEntryId)} onChange={() => onToggleSelect(entry.journalEntryId)} className="size-3.5 cursor-pointer" />
+                        <input type="checkbox" checked={selectedIds.has(entry.journalEntryId)} disabled={isLocked(entry.date)} onChange={() => onToggleSelect(entry.journalEntryId)} className="size-3.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30" />
                       </td>
                       <td className="px-3 py-2 text-foreground whitespace-nowrap border-r border-border">
                         <div className="font-medium">{formatDate(entry.date)}</div>
@@ -189,9 +217,13 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
                         <div className="font-medium">{entry.description}</div>
                       </td>
                       <td className="px-1 py-1.5 text-center" onClick={(e) => e.stopPropagation()}>
-                        <button onClick={() => onDelete?.(entry.journalEntryId)} className="text-muted-foreground hover:text-destructive transition-colors" title="削除">
-                          <Trash2 className="size-3.5" />
-                        </button>
+                        {isLocked(entry.date) ? (
+                          <HoverTip label="締めた会計年度の仕訳なので削除できません"><Lock className="size-3.5 text-muted-foreground/60 inline" /></HoverTip>
+                        ) : (
+                          <IconButton unstyled label="この仕訳を削除する" onClick={() => onDelete?.(entry.journalEntryId)} className="text-muted-foreground hover:text-destructive transition-colors">
+                            <Trash2 className="size-3.5" />
+                          </IconButton>
+                        )}
                       </td>
                     </tr>
                   ) : (
@@ -200,13 +232,14 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
                         key={`${entry.journalEntryId}-${idx}`}
                         className={cn(
                           "border-b border-border/40 hover:bg-muted/10 transition-colors cursor-pointer",
-                          idx === 0 && "border-t border-border"
+                          idx === 0 && "border-t border-border",
+                          entry.needsReview && "bg-warning/5"
                         )}
                         onClick={() => onRowClick?.(entry)}
                       >
                         {idx === 0 && (
                           <td rowSpan={rowCount} className="px-2 py-1.5 text-center border-r border-border align-top" onClick={(e) => e.stopPropagation()}>
-                            <input type="checkbox" checked={selectedIds.has(entry.journalEntryId)} onChange={() => onToggleSelect(entry.journalEntryId)} className="size-3.5 cursor-pointer" />
+                            <input type="checkbox" checked={selectedIds.has(entry.journalEntryId)} disabled={isLocked(entry.date)} onChange={() => onToggleSelect(entry.journalEntryId)} className="size-3.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30" />
                           </td>
                         )}
                         {idx === 0 && (
@@ -252,10 +285,20 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
                           >
                             <div className="font-medium">{entry.description}</div>
                             <div className="flex items-center gap-1 mt-1">
+                              {entry.needsReview && (
+                                <Badge variant="warning" className="text-[10px]">
+                                  要確認
+                                </Badge>
+                              )}
+                              {entry.isDraft && (
+                                <Badge variant="info" className="text-[10px]" title="AI・定期仕訳などが自動で作った仕訳で、まだ人が「登録する」を押していません（集計には入っています）">
+                                  下書き
+                                </Badge>
+                              )}
                               {src && (
                                 <Badge variant={src.variant} className="text-[10px]">
                                   {(() => { const Icon = src.icon; return <Icon className="size-2.5 mr-0.5" />; })()}
-                                  {src.label}
+                                  {entry.sourceLabel || src.label}
                                 </Badge>
                               )}
                               {entry.receiptId && (
@@ -277,9 +320,13 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
                         {/* 削除ボタン: 最初の行だけ */}
                         {idx === 0 && (
                           <td rowSpan={rowCount} className="px-1 py-1.5 text-center align-top" onClick={(e) => e.stopPropagation()}>
-                            <button onClick={() => onDelete?.(entry.journalEntryId)} className="text-muted-foreground hover:text-destructive transition-colors" title="削除">
-                              <Trash2 className="size-3.5" />
-                            </button>
+                            {isLocked(entry.date) ? (
+                              <HoverTip label="締めた会計年度の仕訳なので削除できません"><Lock className="size-3.5 text-muted-foreground/60 inline" /></HoverTip>
+                            ) : (
+                              <IconButton unstyled label="この仕訳を削除する" onClick={() => onDelete?.(entry.journalEntryId)} className="text-muted-foreground hover:text-destructive transition-colors">
+                                <Trash2 className="size-3.5" />
+                              </IconButton>
+                            )}
                           </td>
                         )}
                       </tr>
@@ -312,6 +359,7 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
         </table>
       </div>
     </Card>
+    </>
   );
 }
 
@@ -353,12 +401,17 @@ type AssetDisplay = {
   usefulLife: number;
   depreciationMethod: string;
   bookValue: number;
+  /** 年度の途中で売却・除却した資産の印（「売却 2026/03/10」など）。手放していなければ null */
+  disposedLabel: string | null;
 };
 
-/** 固定資産台帳の計算（当期末の帳簿価額）を表示用にする */
+/**
+ * 固定資産台帳の計算（その年度末の帳簿価額）を表示用にする。
+ * 年度の途中で売却・除却した資産も、その年度の台帳には載せる（手放したので期末の帳簿価額は0）。
+ * それより前の年度に手放した資産は、計算の側（getDepreciationBook）で外れている。
+ */
 function mapAssetRows(assets: DepreciationAsset[]): AssetDisplay[] {
   return assets
-    .filter((a) => !a.disposedAt)
     .map((a) => ({
       id: a.id,
       name: a.name,
@@ -368,7 +421,10 @@ function mapAssetRows(assets: DepreciationAsset[]): AssetDisplay[] {
       acquisitionCost: a.acquisitionCost,
       usefulLife: a.usefulLife,
       depreciationMethod: a.kindLabel,
-      bookValue: a.closingBook,
+      bookValue: a.goneAtPeriodEnd ? 0 : a.closingBook,
+      disposedLabel: a.disposedAt
+        ? `${a.disposal?.type === "retire" ? "除却" : a.disposal?.type === "sale" ? "売却" : "売却・除却"} ${a.disposedAt.replace(/-/g, "/")}`
+        : null,
     }));
 }
 
@@ -485,7 +541,10 @@ function FixedAssetLedgerTable({ assets, clientId }: { assets: AssetDisplay[]; c
             <tbody>
               {filtered.map((asset) => (
                 <tr key={asset.id} className="border-b border-border/40 hover:bg-muted/10 transition-colors">
-                  <td className="px-3 py-1.5 font-medium text-foreground border-r border-border/50">{asset.name}</td>
+                  <td className="px-3 py-1.5 font-medium text-foreground border-r border-border/50">
+                    {asset.name}
+                    {asset.disposedLabel && <Badge variant="muted" className="ml-2 text-[10px]">{asset.disposedLabel}</Badge>}
+                  </td>
                   <td className="px-3 py-1.5 border-r border-border/50"><Badge variant="muted">{asset.categoryLabel}</Badge></td>
                   <td className="px-3 py-1.5 text-muted-foreground border-r border-border/50">{asset.acquisitionDate}</td>
                   <td className="px-3 py-1.5 text-right font-mono border-r border-border/50">{formatCurrency(asset.acquisitionCost)}</td>
@@ -536,6 +595,7 @@ function FixedAssetLedgerTable({ assets, clientId }: { assets: AssetDisplay[]; c
 export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
   const { id } = useParams<{ id: string }>();
   const searchParams = useSearchParams();
+  const back = backTarget(searchParams.get("back"), id);
   const router = useRouter();
   const isTaxMode = mode === "tax";
   const visibleTabs = isTaxMode ? [] : tabs.filter((t) => t.key !== "tax");
@@ -662,6 +722,14 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
     const entry = searchParams.get("entry");
     const date = searchParams.get("date");
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) showMonthOf(date);
+    else {
+      // 今月にまだ仕訳が無ければ、仕訳のある最新の月を出す（空の表から探しに行かなくてよいように）
+      getLatestJournalDate(id, defaultTo)
+        .then((latest) => {
+          if (latest && latest < defaultFrom) showMonthOf(latest);
+        })
+        .catch(() => {});
+    }
     if (entry) setOpenEntryId(entry);
     // 最初に開いたときだけ
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -686,11 +754,19 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
     });
   };
 
+  // 締めた会計年度（その年度の仕訳は削除できないので、選ばせない）
+  const [lockedPeriods, setLockedPeriods] = useState<LockedPeriod[]>([]);
+  useEffect(() => {
+    getLockedPeriods(id).then(setLockedPeriods).catch(() => {});
+  }, [id]);
+  const isLockedDate = useCallback((date: string) => isInLockedPeriod(date, lockedPeriods), [lockedPeriods]);
+
   const handleToggleSelectAll = () => {
-    if (selectedJournalIds.size === filteredJournalData.length) {
+    const selectable = filteredJournalData.filter((r) => !isLockedDate(r.date));
+    if (selectable.length === 0 || selectedJournalIds.size === selectable.length) {
       setSelectedJournalIds(new Set());
     } else {
-      setSelectedJournalIds(new Set(filteredJournalData.map((r) => r.journalEntryId)));
+      setSelectedJournalIds(new Set(selectable.map((r) => r.journalEntryId)));
     }
   };
 
@@ -777,17 +853,58 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
   // タブを切り替えたら、前のタブのCSVの中身は使わない
   useEffect(() => setCsvSpec(null), [activeTab]);
 
+  // 「年度別」の欄（仕訳帳などの期間の欄と、固定資産台帳の欄で同じものを使う）
+  const yearSelect = (
+    <div className="flex flex-col gap-1">
+      <label className="text-xs text-muted-foreground font-bold">年度別</label>
+      <select
+        ref={fiscalYearRef}
+        value={periodMode === "year" ? fiscalYear : ""}
+        onChange={(e) => {
+          const v = e.target.value;
+          setFiscalYear(v);
+          if (!v) {
+            setPeriodMode("none");
+            setDateFrom(defaultFrom);
+            setDateTo(defaultTo);
+            return;
+          }
+          // 値は期の開始日
+          const p = fiscalPeriodOptionList.find((o) => o.key === v);
+          if (!p) return;
+          setDateFrom(p.startDate);
+          setDateTo(p.endDate);
+          setPeriodMode("year");
+        }}
+        className="px-3 py-1.5 rounded-lg border border-border bg-card text-foreground text-sm"
+      >
+        <option value="">選択なし</option>
+        {fiscalPeriodOptionList.map((o) => (
+          <option key={o.key} value={o.key}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+
+  // 固定資産台帳は、画面で選んだ期間の初日を含む事業年度で作る（選ばなければ今の期になり、
+  // 前の期に売った資産などが見えなくなる）
+  const assetPeriodKey = useMemo(
+    () => (dateFrom ? fiscalPeriodContaining(fiscalRows, fiscalStartMonth, dateFrom).startDate : undefined),
+    [dateFrom, fiscalRows, fiscalStartMonth]
+  );
   useEffect(() => {
     if (activeTab === "assets") {
       setTabLoading(true);
       beginLoad();
-      getDepreciationBook(id)
+      getDepreciationBook(id, assetPeriodKey)
         .then((b) => mapAssetRows(b.assets))
         .then(setAssetsData)
         .catch(console.error)
         .finally(() => { setTabLoading(false); endLoad(); });
     }
-  }, [activeTab, id]);
+  }, [activeTab, id, assetPeriodKey]);
 
   useEffect(() => {
     if (activeTab === "receivable") {
@@ -804,9 +921,8 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
     if (accountFilter !== "all") {
       const filterName = accountOptions.find((a) => a.id === accountFilter)?.name;
       if (filterName) {
-        data = data.filter(
-          (r) => r.debitAccount === filterName || r.creditAccount === filterName
-        );
+        // 複合仕訳は科目名がつながっているので、行ごとの科目で比べる
+        data = data.filter((r) => journalUsesAccount(r, filterName));
       }
     }
     // 摘要フィルター
@@ -832,12 +948,22 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
     return data;
   }, [journalData, accountFilter, accountOptions, searchQuery, sortOrder]);
 
+  // 他の会計ソフトへ取り込む用: 明細を1行ずつ（同じ伝票番号の行が1本の仕訳）
+  function handleLineCSVExport() {
+    downloadCSV(
+      `仕訳帳_明細ごと_${dateFrom}_${dateTo}.csv`,
+      JOURNAL_LINE_CSV_HEADERS,
+      journalLineCsvRows(filteredJournalData.filter((r) => !r.needsReview))
+    );
+  }
+
   function handleCSVExport() {
     if (activeTab === "journal") {
       downloadCSV(
         `仕訳帳_${dateFrom}_${dateTo}.csv`,
         ["日付", "伝票番号", "摘要", "借方科目", "貸方科目", "借方金額", "貸方金額"],
-        filteredJournalData.map((r) => [r.date, r.id, r.description, r.debitAccount, r.creditAccount, r.debitAmount, r.creditAmount])
+        // 要確認の仕訳は、確定していないので書き出さない
+        filteredJournalData.filter((r) => !r.needsReview).map((r) => [r.date, r.id, r.description, r.debitAccount, r.creditAccount, r.debitAmount, r.creditAmount])
       );
     } else if (activeTab === "assets") {
       downloadCSV(
@@ -852,6 +978,13 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
 
   return (
     <>
+      {/* 証憑・請求書などから仕訳を開きに来たときは、元の画面へ戻るボタンを出す */}
+      {back && (
+        <Link href={back.href} className="no-print mb-3 inline-flex items-center gap-1 text-sm text-primary hover:underline">
+          <ArrowLeft className="size-4" />
+          {back.label}
+        </Link>
+      )}
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
@@ -870,6 +1003,12 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
             <FileSpreadsheet className="size-4" />
             CSV出力
           </Button>
+          {activeTab === "journal" && !isTaxMode && (
+            <Button variant="outline" size="sm" onClick={handleLineCSVExport} title="複合仕訳も明細ごとに1行ずつ出します。他の会計ソフトに取り込むときはこちら">
+              <FileSpreadsheet className="size-4" />
+              CSV（他の会計ソフト用）
+            </Button>
+          )}
           <Button variant="outline" size="sm" onClick={() => printPage()}>
             <FileText className="size-4" />
             PDF出力
@@ -897,6 +1036,15 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
       </div>
       )}
 
+      {/* 固定資産台帳は年度だけを選ぶ（売却・除却した資産は、その年度の台帳に出る） */}
+      {activeTab === "assets" && (
+        <Card className="mb-4">
+          <CardContent className="py-2.5 px-3">
+            <div className="flex flex-wrap items-end gap-4">{yearSelect}</div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Filter (not shown for assets tab which has its own filter) */}
       {activeTab !== "assets" && (
       <Card className="mb-4">
@@ -904,37 +1052,7 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
           {(
             /* 期間（年度・月・期間指定）・科目・並べ替え。Enter／←→ で隣の欄へ移れる */
             <div className="flex flex-wrap items-end gap-4" onKeyDown={handleBarKeyNav}>
-              <div className="flex flex-col gap-1">
-                <label className="text-xs text-muted-foreground font-bold">年度別</label>
-                <select
-                  ref={fiscalYearRef}
-                  value={periodMode === "year" ? fiscalYear : ""}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setFiscalYear(v);
-                    if (!v) {
-                      setPeriodMode("none");
-                      setDateFrom(defaultFrom);
-                      setDateTo(defaultTo);
-                      return;
-                    }
-                    // 値は期の開始日
-                    const p = fiscalPeriodOptionList.find((o) => o.key === v);
-                    if (!p) return;
-                    setDateFrom(p.startDate);
-                    setDateTo(p.endDate);
-                    setPeriodMode("year");
-                  }}
-                  className="px-3 py-1.5 rounded-lg border border-border bg-card text-foreground text-sm"
-                >
-                  <option value="">選択なし</option>
-                  {fiscalPeriodOptionList.map((o) => (
-                    <option key={o.key} value={o.key}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {yearSelect}
               <div className="flex flex-col gap-1">
                 <label className="text-xs text-muted-foreground font-bold">月別</label>
                 <MonthInput
@@ -1106,6 +1224,7 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
             selectedIds={selectedJournalIds}
             onToggleSelect={handleToggleSelect}
             onToggleSelectAll={handleToggleSelectAll}
+            isLocked={isLockedDate}
           />
         </>
       )}
@@ -1232,6 +1351,11 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
           期間: {dateFrom} 〜 {dateTo}
         </div>
       )}
+      {activeTab === "assets" && assetPeriodKey && (
+        <div className="mt-4 text-xs text-muted-foreground">
+          事業年度: {fiscalPeriodContaining(fiscalRows, fiscalStartMonth, assetPeriodKey).startDate} 〜 {fiscalPeriodContaining(fiscalRows, fiscalStartMonth, assetPeriodKey).endDate}（選んだ期間の初日を含む年度。年度の途中で売却・除却した資産も出ます）
+        </div>
+      )}
 
       {/* 仕訳の詳細・修正（どのタブから開いても同じパネル） */}
       {openEntryId && (
@@ -1271,12 +1395,12 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
                 <ImageIcon className="size-4 text-primary" />
                 領収書プレビュー
               </h3>
-              <button
+              <IconButton unstyled label="閉じる"
                 onClick={closeReceiptPreview}
                 className="text-muted-foreground hover:text-foreground"
               >
                 <X className="size-5" />
-              </button>
+              </IconButton>
             </div>
             {/* Body */}
             <div className="flex-1 overflow-auto p-4 flex items-center justify-center min-h-[300px]">

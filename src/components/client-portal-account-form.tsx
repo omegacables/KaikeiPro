@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { UserPlus, Loader2, Eye, EyeOff } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { createClientPortalAccount } from "@/actions/auth";
+import { IconButton } from "@/components/ui/icon-button";
 
 export function ClientPortalAccountForm({ clientId }: { clientId: string }) {
   const [open, setOpen] = useState(false);
@@ -139,10 +140,8 @@ export function ClientPortalAccountForm({ clientId }: { clientId: string }) {
                 placeholder="6文字以上"
                 className="flex-1 bg-card border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
               />
-              <Button
+              <IconButton unstyled label={showPassword ? "パスワードを隠す" : "パスワードを表示"} className={buttonVariants({ variant: "ghost", size: "sm" })}
                 type="button"
-                variant="ghost"
-                size="sm"
                 onClick={() => setShowPassword(!showPassword)}
               >
                 {showPassword ? (
@@ -150,7 +149,7 @@ export function ClientPortalAccountForm({ clientId }: { clientId: string }) {
                 ) : (
                   <Eye className="size-4" />
                 )}
-              </Button>
+              </IconButton>
             </div>
           </div>
 

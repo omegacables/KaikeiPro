@@ -27,7 +27,35 @@ const categoryMap: Record<string, BsCategory | undefined> = {
 };
 
 /**
+ * その年度より前の仕訳がこのソフトにあるか。
+ * あれば、期首の残高は前の年度の仕訳から自動で繰り越される（試算表・帳簿は年度をまたいでつながっている）。
+ * そこへ期首残高の仕訳を作ると、同じ残高が二重に入る。期首残高の仕訳が要るのは、このソフトで最初の年度だけ。
+ */
+async function hasPriorBooks(clientId: string, fiscalYearStart: string): Promise<boolean> {
+  const { count } = await createAdminSupabaseClient()
+    .from("journal_entries")
+    .select("id", { count: "exact", head: true })
+    .eq("client_id", clientId)
+    .lt("entry_date", fiscalYearStart);
+  return (count ?? 0) > 0;
+}
+
+const CARRIED_MESSAGE =
+  "この年度より前の仕訳がこのソフトに入っているので、期首の残高は前の年度の仕訳から自動で繰り越されています。" +
+  "期首残高の仕訳を作ると、同じ残高が二重に入ります（期首残高の入力が要るのは、このソフトで最初の年度だけです）。";
+
+/** 期首残高設定の画面の状態。carried: 前の年度から自動で繰り越されている（入力・保存は要らない） */
+export async function getOpeningBalanceState(
+  clientId: string,
+  fiscalYearStart: string
+): Promise<{ carried: boolean }> {
+  await assertClientAccess(clientId);
+  return { carried: await hasPriorBooks(clientId, fiscalYearStart) };
+}
+
+/**
  * 貸借対照表科目（資産・負債・純資産）と、現在登録済みの期首残高を返す。
+ * 前の年度の仕訳がある年度では、自動で繰り越された残高（前期末の残高。前期の損益は繰越利益剰余金に入れたもの）を返す。
  * 期首残高は source='closing'・entry_date=fiscalYearStart・description=OPENING_DESCRIPTION の
  * 仕訳から読み取る（無ければ 0）。
  */
@@ -58,7 +86,14 @@ export async function getOpeningBalances(
 
   const lineMap = new Map<string, { debit: number; credit: number }>();
   const entryId = (entry as DbRow | null)?.id as string | undefined;
-  if (entryId) {
+  if (await hasPriorBooks(clientId, fiscalYearStart)) {
+    // 前の年度から自動で繰り越された残高（試算表の前期繰越）を見せる
+    const trial = await getTrialBalance(clientId, fiscalYearStart, fiscalYearStart);
+    for (const r of trial) {
+      if (r.prevBalance === 0) continue;
+      lineMap.set(r.id, r.prevBalance >= 0 ? { debit: r.prevBalance, credit: 0 } : { debit: 0, credit: -r.prevBalance });
+    }
+  } else if (entryId) {
     const { data: lines } = await supabase
       .from("journal_entry_lines")
       .select("account_id, debit_amount, credit_amount")
@@ -113,6 +148,7 @@ export async function saveOpeningBalances(
   items: OpeningBalanceInput[]
 ): Promise<{ entryId: string | null }> {
   await assertClientAccess(clientId);
+  if (await hasPriorBooks(clientId, fiscalYearStart)) throw new Error(CARRIED_MESSAGE);
   const admin = createAdminSupabaseClient();
 
   type LineInsert = {
@@ -217,6 +253,8 @@ export async function carryForwardOpeningBalances(
   fiscalYearStart: string
 ): Promise<CarryForwardResult> {
   await assertClientAccess(clientId);
+  // 前の年度の仕訳があるなら、残高はもう自動で繰り越されている（作ると二重になる）
+  if (await hasPriorBooks(clientId, fiscalYearStart)) throw new Error(CARRIED_MESSAGE);
   // 前年度の期間（当期首=fiscalYearStart の前日まで）。決算月を変えた年の変則期間は fiscal_years の記録どおり
   const { data: fyRows } = await createAdminSupabaseClient()
     .from("fiscal_years")

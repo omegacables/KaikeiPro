@@ -14,6 +14,7 @@ import Link from "next/link";
 import { Wine, Loader2, Check, AlertTriangle, Info, Save } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { handleFormNav } from "@/components/ui/form-nav";
 import { AmountInput } from "@/components/ui/amount-input";
 import { cn, formatCurrency } from "@/lib/utils";
 import { useClientRole } from "@/lib/use-client-role";
@@ -113,14 +114,15 @@ export function EntertainmentSettingsContent() {
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
 
-      <Card className="p-4 space-y-4">
+      {/* Enter で次の欄へ、最後の欄からは保存ボタンへ（保存ボタンは見出しの横にある） */}
+      <Card className="p-4 space-y-4" onKeyDown={handleFormNav}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-bold flex items-center gap-2">
             <Wine className="size-4 text-primary" />
             交際費の決まり
           </h3>
           {canWrite && (
-            <Button size="sm" onClick={save} disabled={saving}>
+            <Button data-form-submit size="sm" onClick={save} disabled={saving}>
               {saving ? <Loader2 className="size-4 animate-spin" /> : saved ? <Check className="size-4" /> : <Save className="size-4" />}
               {saved ? "保存しました" : "保存"}
             </Button>

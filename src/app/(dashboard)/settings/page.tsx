@@ -5,11 +5,9 @@ import Link from "next/link";
 import {
   Building2,
   Users,
-  Bell,
   Link2,
   Shield,
   Mail,
-  MessageSquare,
   Save,
   Plus,
   Trash2,
@@ -32,7 +30,8 @@ import {
   Camera,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { handleFormNav } from "@/components/ui/form-nav";
 import { Badge } from "@/components/ui/badge";
 import {
   getAllBankAccounts,
@@ -49,23 +48,24 @@ import { getClients, getClient, updateClient } from "@/actions/clients";
 import { getCurrentFirm, updateFirm, getFirms, getFirmMembers, inviteFirmMember, updateFirmMember, isSelfServiceFirm } from "@/actions/firms";
 import { useAuth } from "@/components/providers/auth-provider";
 import { uploadAvatar, removeAvatar } from "@/actions/profile";
-import { getInitials } from "@/lib/utils";
+import { cn, getInitials } from "@/lib/utils";
 import { scopedGetItem, scopedSetItem } from "@/lib/scoped-storage";
 import { runFullRaqtoSync, type RaqtoSyncResult } from "@/actions/raqto-sync";
 import { getRaqtoIntegrations, linkRaqtoAccount, unlinkRaqtoAccount, type RaqtoIntegrationWithClient } from "@/actions/raqto-integration";
 import { settlementMonth } from "@/lib/fiscal";
+import { IconButton } from "@/components/ui/icon-button";
 
+// 通知設定のタブは出さない: メール・LINE・アプリ内の通知を送る仕組みがまだ無く、
+// 切り替えても何も起きないため（通知を作るときにあらためて足す）
 const firmTabs = [
   { key: "firm", label: "事務所情報", icon: Building2 },
   { key: "members", label: "メンバー管理", icon: Users },
-  { key: "notifications", label: "通知設定", icon: Bell },
   { key: "integrations", label: "外部連携", icon: Link2 },
   { key: "security", label: "セキュリティ", icon: Shield },
 ];
 
 const clientTabs = [
   { key: "account", label: "アカウント設定", icon: User },
-  { key: "notifications", label: "通知設定", icon: Bell },
   { key: "integrations", label: "外部連携", icon: Link2 },
   { key: "security", label: "セキュリティ", icon: Shield },
 ];
@@ -248,6 +248,11 @@ function maskApiKey(key: string): string {
   return key.slice(0, 4) + "••••••••" + key.slice(-4);
 }
 
+/** カード番号の下4桁を、半角の数字4桁にそろえる（全角の「１２３４」も「1234」に） */
+function cardLast4(v: string): string {
+  return v.normalize("NFKC").replace(/\D/g, "").slice(0, 4);
+}
+
 export default function SettingsPage() {
   const { user, rawUser } = useAuth();
   const isClient = user?.role === "client";
@@ -382,13 +387,6 @@ export default function SettingsPage() {
   const [taxAccountantData, setTaxAccountantData] = useState({ name: "", email: "" });
   const [invitingTaxAccountant, setInvitingTaxAccountant] = useState(false);
 
-  // Notification toggles (persisted in localStorage)
-  const [notifications, setNotifications] = useState([
-    { key: "email", icon: Mail, label: "メール通知", desc: "Resend経由でメール通知を送信", enabled: true },
-    { key: "line", icon: MessageSquare, label: "LINE通知", desc: "LINE Messaging APIで顧問先に通知", enabled: false },
-    { key: "app", icon: Bell, label: "アプリ内通知", desc: "ブラウザ内での通知表示", enabled: true },
-  ]);
-
   // Password change
   const [showPasswordForm, setShowPasswordForm] = useState(false);
   const [passwordData, setPasswordData] = useState({ current: "", new_password: "", confirm: "" });
@@ -441,18 +439,6 @@ export default function SettingsPage() {
   useEffect(() => {
     isSelfServiceFirm().then(setSelfService).catch(() => {});
   }, []);
-
-  // Load notification settings from user-scoped localStorage
-  useEffect(() => {
-    if (!user?.id) return;
-    try {
-      const saved = scopedGetItem(user.id, "notifications");
-      if (saved) {
-        const keys: Record<string, boolean> = JSON.parse(saved);
-        setNotifications((prev) => prev.map((n) => ({ ...n, enabled: keys[n.key] ?? n.enabled })));
-      }
-    } catch { /* ignore */ }
-  }, [user?.id]);
 
   // Load Raqto integrations from DB
   const fetchRaqtoIntegrations = useCallback(async () => {
@@ -598,14 +584,6 @@ export default function SettingsPage() {
     } finally {
       setSavingMember(false);
     }
-  };
-
-  const toggleNotification = (key: string) => {
-    const updated = notifications.map((n) => n.key === key ? { ...n, enabled: !n.enabled } : n);
-    setNotifications(updated);
-    const keys: Record<string, boolean> = {};
-    updated.forEach((n) => { keys[n.key] = n.enabled; });
-    scopedSetItem(user?.id ?? null, "notifications", JSON.stringify(keys));
   };
 
   const handleChangePassword = async () => {
@@ -814,10 +792,11 @@ export default function SettingsPage() {
   };
 
   const handleCreateCard = async () => {
-    if (!newCard.card_name || !newCard.card_number_last4 || !newCard.client_id) return;
+    const last4 = cardLast4(newCard.card_number_last4);
+    if (!newCard.card_name || !last4 || !newCard.client_id) return;
     setCardSaving(true);
     try {
-      const masked = `**** **** **** ${newCard.card_number_last4.slice(-4).padStart(4, "0")}`;
+      const masked = `**** **** **** ${last4.padStart(4, "0")}`;
       const created = await createCardAccount({
         client_id: newCard.client_id,
         card_company: newCard.card_company,
@@ -948,7 +927,8 @@ export default function SettingsPage() {
               <CardHeader>
                 <CardTitle>事務所情報</CardTitle>
               </CardHeader>
-              <CardContent>
+              {/* Enter で次の欄へ、最後の欄からは保存ボタンへ（仕訳入力と同じ操作感） */}
+              <CardContent onKeyDown={handleFormNav}>
                 <div className="grid grid-cols-2 gap-6">
                   <div>
                     <label className="block text-sm font-medium text-foreground mb-1.5">事務所名</label>
@@ -980,7 +960,7 @@ export default function SettingsPage() {
                   </div>
                 </div>
                 <div className="mt-6 flex justify-end">
-                  <Button onClick={handleSaveFirm} disabled={firmSaving}>
+                  <Button data-form-submit onClick={handleSaveFirm} disabled={firmSaving}>
                     {firmSaving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
                     保存
                   </Button>
@@ -994,7 +974,8 @@ export default function SettingsPage() {
               <CardHeader>
                 <CardTitle>アカウント設定</CardTitle>
               </CardHeader>
-              <CardContent>
+              {/* Enter で次の欄へ、最後の欄からは保存ボタンへ（仕訳入力と同じ操作感） */}
+              <CardContent onKeyDown={handleFormNav}>
                 <div className="grid grid-cols-2 gap-6">
                   <div>
                     <label className="block text-sm font-medium text-foreground mb-1.5">会社名・屋号</label>
@@ -1039,7 +1020,7 @@ export default function SettingsPage() {
                   </div>
                 </div>
                 <div className="mt-6 flex justify-end">
-                  <Button onClick={handleSaveClient} disabled={clientSaving}>
+                  <Button data-form-submit onClick={handleSaveClient} disabled={clientSaving}>
                     {clientSaving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
                     保存
                   </Button>
@@ -1078,7 +1059,7 @@ export default function SettingsPage() {
                       </Button>
                     </div>
                     {showTaxAccountantInvite && (
-                      <div className="mt-4 grid grid-cols-2 gap-4">
+                      <div className="mt-4 grid grid-cols-2 gap-4" onKeyDown={handleFormNav}>
                         <div>
                           <label className="block text-sm font-medium text-foreground mb-1">税理士名</label>
                           <input
@@ -1101,6 +1082,7 @@ export default function SettingsPage() {
                         </div>
                         <div className="col-span-2 flex justify-end">
                           <Button
+                            data-form-submit
                             size="sm"
                             onClick={handleInviteTaxAccountant}
                             disabled={invitingTaxAccountant || !taxAccountantData.email || !taxAccountantData.name}
@@ -1114,7 +1096,7 @@ export default function SettingsPage() {
                   </div>
                 )}
                 {showInviteForm && (
-                  <div className="mb-6 p-4 rounded-lg border border-primary/30 bg-primary/5">
+                  <div className="mb-6 p-4 rounded-lg border border-primary/30 bg-primary/5" onKeyDown={handleFormNav}>
                     <h4 className="font-bold text-foreground mb-3">新規メンバー招待</h4>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
                       <div>
@@ -1136,7 +1118,7 @@ export default function SettingsPage() {
                     </div>
                     <div className="flex gap-2 justify-end">
                       <Button variant="ghost" size="sm" onClick={() => setShowInviteForm(false)}>キャンセル</Button>
-                      <Button size="sm" onClick={handleInvite} disabled={inviting || !inviteData.email || !inviteData.name}>
+                      <Button data-form-submit size="sm" onClick={handleInvite} disabled={inviting || !inviteData.email || !inviteData.name}>
                         {inviting && <Loader2 className="size-4 animate-spin" />}
                         招待する
                       </Button>
@@ -1169,7 +1151,7 @@ export default function SettingsPage() {
                         </Button>
                       </div>
                       {editingMemberId === m.id && (
-                        <div className="px-4 pb-4 pt-2 border-t border-border bg-muted/20 space-y-4">
+                        <div className="px-4 pb-4 pt-2 border-t border-border bg-muted/20 space-y-4" onKeyDown={handleFormNav}>
                           <div>
                             <label className="text-xs font-bold text-muted-foreground mb-1 block">名前</label>
                             <input
@@ -1195,44 +1177,13 @@ export default function SettingsPage() {
                           </div>
                           <div className="flex gap-2 justify-end">
                             <Button variant="ghost" size="sm" onClick={() => setEditingMemberId(null)}>キャンセル</Button>
-                            <Button size="sm" onClick={handleEditMember} disabled={savingMember || !editMemberData.name.trim()}>
+                            <Button data-form-submit size="sm" onClick={handleEditMember} disabled={savingMember || !editMemberData.name.trim()}>
                               {savingMember && <Loader2 className="size-4 animate-spin" />}
                               保存
                             </Button>
                           </div>
                         </div>
                       )}
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
-          {activeTab === "notifications" && (
-            <Card>
-              <CardHeader>
-                <CardTitle>通知設定</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-6">
-                  {notifications.map((item) => (
-                    <div key={item.key} className="flex items-center gap-4 p-4 rounded-lg border border-border">
-                      <div className="p-2 rounded-lg bg-primary/10 text-primary">
-                        <item.icon className="size-5" />
-                      </div>
-                      <div className="flex-1">
-                        <p className="font-bold text-foreground">{item.label}</p>
-                        <p className="text-muted-foreground text-xs">{item.desc}</p>
-                      </div>
-                      <div
-                        onClick={() => toggleNotification(item.key)}
-                        className={`w-12 h-7 rounded-full flex items-center cursor-pointer transition-colors ${
-                          item.enabled ? "bg-success justify-end" : "bg-muted/50 justify-start"
-                        }`}
-                      >
-                        <div className="size-5 bg-white rounded-full m-1 shadow-sm" />
-                      </div>
                     </div>
                   ))}
                 </div>
@@ -1289,25 +1240,18 @@ export default function SettingsPage() {
                                   )}
                                 </div>
                                 <Badge variant="success">連携済</Badge>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  title="同期"
+                                <IconButton unstyled label="同期する" className={buttonVariants({ variant: "ghost", size: "sm" })}
                                   disabled={isSyncingThis}
                                   onClick={() => handleRaqtoSyncClient(integration.client_id)}
                                 >
                                   {isSyncingThis ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  title="連携解除"
+                                </IconButton>
+                                <IconButton unstyled label="連携を解除する" className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "text-destructive hover:bg-destructive/10")}
                                   disabled={isUnlinkingThis}
                                   onClick={() => handleRaqtoUnlink(integration.client_id)}
-                                  className="text-destructive hover:bg-destructive/10"
                                 >
                                   {isUnlinkingThis ? <Loader2 className="size-4 animate-spin" /> : <Trash2 className="size-4" />}
-                                </Button>
+                                </IconButton>
                               </div>
                             );
                           })}
@@ -1365,7 +1309,7 @@ export default function SettingsPage() {
                                 連携する
                               </Button>
                             ) : (
-                              <div className="rounded-lg border border-primary/30 bg-card p-4">
+                              <div className="rounded-lg border border-primary/30 bg-card p-4" onKeyDown={handleFormNav}>
                                 <h4 className="font-bold text-foreground text-sm mb-3 flex items-center gap-2">
                                   <Mail className="size-4 text-primary" />
                                   Raqto受発注と連携
@@ -1401,7 +1345,7 @@ export default function SettingsPage() {
                                   <Button variant="ghost" size="sm" onClick={() => { setShowRaqtoLinkForm(false); setRaqtoLinkEmail(""); setRaqtoLinkClientId(""); }}>
                                     キャンセル
                                   </Button>
-                                  <Button size="sm" onClick={handleRaqtoLink} disabled={raqtoLinking || !raqtoLinkClientId || !raqtoLinkEmail}>
+                                  <Button data-form-submit size="sm" onClick={handleRaqtoLink} disabled={raqtoLinking || !raqtoLinkClientId || !raqtoLinkEmail}>
                                     {raqtoLinking ? <><Loader2 className="size-4 animate-spin" />連携中...</> : <><CheckCircle className="size-4" />連携する</>}
                                   </Button>
                                 </div>
@@ -1498,13 +1442,11 @@ export default function SettingsPage() {
                             {provider.connected ? (
                               <div className="flex items-center gap-2">
                                 <Badge variant="success">接続済</Badge>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
+                                <IconButton unstyled label={isEditing ? "設定を閉じる" : "設定を変更する"} className={buttonVariants({ variant: "ghost", size: "sm" })}
                                   onClick={() => setEditingProvider(isEditing ? null : provider.key)}
                                 >
                                   <Settings className="size-4" />
-                                </Button>
+                                </IconButton>
                                 <Button
                                   variant="outline"
                                   size="sm"
@@ -1604,13 +1546,11 @@ export default function SettingsPage() {
                                         readOnly
                                         className="flex-1 bg-muted/20 border border-border rounded-lg px-3 py-2 text-sm font-mono"
                                       />
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
+                                      <IconButton unstyled label={showApiKey ? "APIキーを隠す" : "APIキーを表示"} className={buttonVariants({ variant: "ghost", size: "sm" })}
                                         onClick={() => setShowApiKey(!showApiKey)}
                                       >
                                         {showApiKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                                      </Button>
+                                      </IconButton>
                                     </div>
                                   </div>
                                 </div>
@@ -1708,13 +1648,11 @@ export default function SettingsPage() {
                                         className="w-full bg-card border border-border rounded-lg pl-10 pr-3 py-2.5 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-primary/50"
                                       />
                                     </div>
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
+                                    <IconButton unstyled label={showApiKey ? "APIキーを隠す" : "APIキーを表示"} className={buttonVariants({ variant: "ghost", size: "sm" })}
                                       onClick={() => setShowApiKey(!showApiKey)}
                                     >
                                       {showApiKey ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-                                    </Button>
+                                    </IconButton>
                                   </div>
                                 </div>
 
@@ -1818,7 +1756,7 @@ export default function SettingsPage() {
                 </CardHeader>
                 <CardContent>
                   {showBankForm && (
-                    <div className="mb-6 p-4 rounded-lg border border-primary/30 bg-primary/5">
+                    <div className="mb-6 p-4 rounded-lg border border-primary/30 bg-primary/5" onKeyDown={handleFormNav}>
                       <h4 className="font-bold text-foreground mb-4">新規口座追加</h4>
                       <div className="grid grid-cols-2 gap-4">
                         <div>
@@ -1908,7 +1846,7 @@ export default function SettingsPage() {
                         <Button variant="ghost" size="sm" onClick={() => setShowBankForm(false)}>
                           キャンセル
                         </Button>
-                        <Button size="sm" onClick={handleCreateAccount} disabled={saving || !newBank.bank_name || !newBank.account_number}>
+                        <Button data-form-submit size="sm" onClick={handleCreateAccount} disabled={saving || !newBank.bank_name || !newBank.account_number}>
                           {saving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
                           追加
                         </Button>
@@ -1963,19 +1901,13 @@ export default function SettingsPage() {
                                 {new Date(acc.last_synced_at).toLocaleDateString("ja-JP")}
                               </span>
                             )}
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="同期"
+                            <IconButton unstyled label="同期する" className={buttonVariants({ variant: "ghost", size: "sm" })}
                               disabled={isSyncing}
                               onClick={() => handleSync(acc.id)}
                             >
                               <RefreshCw className={`size-4 ${isSyncing ? "animate-spin" : ""}`} />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="削除"
+                            </IconButton>
+                            <IconButton unstyled label="削除する" className={buttonVariants({ variant: "ghost", size: "sm" })}
                               disabled={isDeleting}
                               onClick={() => handleDeleteAccount(acc.id)}
                             >
@@ -1984,7 +1916,7 @@ export default function SettingsPage() {
                               ) : (
                                 <Trash2 className="size-4 text-destructive" />
                               )}
-                            </Button>
+                            </IconButton>
                           </div>
                         );
                       })}
@@ -2007,7 +1939,7 @@ export default function SettingsPage() {
                 </CardHeader>
                 <CardContent>
                   {showCardForm && (
-                    <div className="mb-6 p-4 rounded-lg border border-primary/30 bg-primary/5">
+                    <div className="mb-6 p-4 rounded-lg border border-primary/30 bg-primary/5" onKeyDown={handleFormNav}>
                       <h4 className="font-bold text-foreground mb-4">新規カード追加</h4>
                       <div className="grid grid-cols-2 gap-4">
                         <div>
@@ -2065,8 +1997,19 @@ export default function SettingsPage() {
                           <label className="block text-sm font-medium text-foreground mb-1.5">カード番号下4桁</label>
                           <input
                             type="text"
+                            inputMode="numeric"
+                            autoComplete="off"
                             value={newCard.card_number_last4}
-                            onChange={(e) => setNewCard({ ...newCard, card_number_last4: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+                            onChange={(e) => {
+                              // 日本語入力中（全角で変換中）はそのまま見せ、確定したら半角の数字4桁にそろえる
+                              const v = e.target.value;
+                              const composing = (e.nativeEvent as InputEvent).isComposing;
+                              setNewCard({ ...newCard, card_number_last4: composing ? v : cardLast4(v) });
+                            }}
+                            onCompositionEnd={(e) => {
+                              const v = e.currentTarget.value;
+                              setNewCard((c) => ({ ...c, card_number_last4: cardLast4(v) }));
+                            }}
                             placeholder="1234"
                             className="w-full bg-card border border-border rounded-lg px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
                           />
@@ -2125,7 +2068,7 @@ export default function SettingsPage() {
                         <Button variant="ghost" size="sm" onClick={() => setShowCardForm(false)}>
                           キャンセル
                         </Button>
-                        <Button size="sm" onClick={handleCreateCard} disabled={cardSaving || !newCard.card_name || !newCard.card_number_last4}>
+                        <Button data-form-submit size="sm" onClick={handleCreateCard} disabled={cardSaving || !newCard.card_name || !newCard.card_number_last4}>
                           {cardSaving ? <Loader2 className="size-4 animate-spin" /> : <Save className="size-4" />}
                           追加
                         </Button>
@@ -2153,7 +2096,8 @@ export default function SettingsPage() {
                             </div>
                             <div className="flex-1 min-w-0">
                               <p className="font-bold text-foreground">
-                                {card.card_company} {card.card_name}
+                                {/* カード会社「その他」は英語の other を出さず、カード名だけにする */}
+                                {card.card_company === "other" ? card.card_name : `${card.card_company} ${card.card_name}`}
                               </p>
                               <p className="text-muted-foreground text-xs">
                                 {card.card_number_masked} / {card.card_holder ?? "-"} / 締日 {card.closing_day}日・支払日 {card.payment_day}日
@@ -2165,10 +2109,7 @@ export default function SettingsPage() {
                             <Badge variant={card.provider !== "manual" ? "accent" : "muted"}>
                               {providerLabels[card.provider] ?? card.provider}
                             </Badge>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="削除"
+                            <IconButton unstyled label="削除する" className={buttonVariants({ variant: "ghost", size: "sm" })}
                               disabled={isDeleting}
                               onClick={() => handleDeleteCard(card.id)}
                             >
@@ -2177,7 +2118,7 @@ export default function SettingsPage() {
                               ) : (
                                 <Trash2 className="size-4 text-destructive" />
                               )}
-                            </Button>
+                            </IconButton>
                           </div>
                         );
                       })}
@@ -2217,7 +2158,7 @@ export default function SettingsPage() {
                     {!showPasswordForm ? (
                       <Button variant="outline" size="sm" onClick={() => setShowPasswordForm(true)}>パスワードを変更</Button>
                     ) : (
-                      <div className="space-y-3 mt-3 p-4 rounded-lg border border-border bg-muted/10">
+                      <div className="space-y-3 mt-3 p-4 rounded-lg border border-border bg-muted/10" onKeyDown={handleFormNav}>
                         <div>
                           <label className="block text-sm font-medium text-foreground mb-1">現在のパスワード</label>
                           <input type="password" value={passwordData.current} onChange={(e) => setPasswordData({ ...passwordData, current: e.target.value })} className="w-full bg-card border border-border rounded-lg px-3 py-2 text-sm" />
@@ -2232,7 +2173,7 @@ export default function SettingsPage() {
                         </div>
                         <div className="flex gap-2 justify-end">
                           <Button variant="ghost" size="sm" onClick={() => setShowPasswordForm(false)}>キャンセル</Button>
-                          <Button size="sm" onClick={handleChangePassword} disabled={changingPassword || !passwordData.new_password}>
+                          <Button data-form-submit size="sm" onClick={handleChangePassword} disabled={changingPassword || !passwordData.new_password}>
                             {changingPassword && <Loader2 className="size-4 animate-spin" />}
                             変更する
                           </Button>

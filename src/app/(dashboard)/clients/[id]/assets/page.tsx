@@ -5,6 +5,8 @@
  * 計算は src/lib/depreciation.ts（テストあり）、保存と仕訳の作成は src/actions/assets.ts。
  */
 
+import { JournalLink } from "@/components/journal/journal-link";
+import { confirmClosingPeriod } from "@/lib/closing-period-guard";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -61,6 +63,7 @@ import {
   type DisposalRequest,
   type AssetInput,
 } from "@/actions/assets";
+import { useClosingPeriodKey } from "@/lib/use-closing-period";
 
 const fieldCls = "w-full px-2 py-1.5 rounded-lg border border-border bg-card text-foreground text-sm";
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : "保存に失敗しました");
@@ -69,7 +72,8 @@ export default function AssetsPage() {
   const { id } = useParams<{ id: string }>();
   const role = useClientRole(id);
   const canWrite = role?.canWrite ?? false;
-  const [periodKey, setPeriodKey] = useState<string | undefined>(undefined);
+  // 最初は決算処理の画面と同じく、期末が過ぎたのにまだ締めていない期（多くは前期）で開く。前期・翌期で切り替えられる
+  const { periodKey, setPeriodKey, ready } = useClosingPeriodKey(id);
   const [book, setBook] = useState<DepreciationBook | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -78,6 +82,7 @@ export default function AssetsPage() {
   const [busy, setBusy] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!ready) return;
     let alive = true;
     getDepreciationBook(id, periodKey)
       .then((b) => {
@@ -89,7 +94,7 @@ export default function AssetsPage() {
     return () => {
       alive = false;
     };
-  }, [id, periodKey, reloadKey]);
+  }, [id, periodKey, reloadKey, ready]);
 
   const reload = () => setReloadKey((k) => k + 1);
   const run = async (key: string, fn: () => Promise<unknown>) => {
@@ -227,7 +232,8 @@ export default function AssetsPage() {
           />
 
           <Card className="overflow-hidden">
-            <div className="overflow-x-auto">
+            {/* @container: 開いた資産の詳細を、表の幅ではなく見えている幅に合わせるため（下の 100cqw） */}
+            <div className="overflow-x-auto @container">
               <table className="w-full text-xs min-w-[1060px]">
                 <thead>
                   <tr className="bg-muted/20 border-b-2 border-border text-muted-foreground">
@@ -293,7 +299,7 @@ export default function AssetsPage() {
                               {c && c.allowed > 0 ? <span className="text-info">認容 {formatYen(c.allowed)}</span> : ""}
                             </td>
                           )}
-                          <td className="px-3 py-2 text-right font-mono font-bold">{formatYen(a.closingBook)}</td>
+                          <td className="px-3 py-2 text-right font-mono font-bold">{formatYen(a.goneAtPeriodEnd ? 0 : a.closingBook)}</td>
                           <td className="px-2 py-2 text-center">
                             {open ? <ChevronUp className="size-4 text-muted-foreground" /> : <ChevronDown className="size-4 text-muted-foreground" />}
                           </td>
@@ -301,18 +307,23 @@ export default function AssetsPage() {
                         {open && (
                           <tr>
                             <td colSpan={isCorp ? 11 : 10} className="p-0">
-                              <AssetDetail
-                                clientId={id}
-                                book={book}
-                                asset={a}
-                                canWrite={canWrite}
-                                isCorp={isCorp}
-                                journalLocked={journalLocked}
-                                busy={busy}
-                                run={run}
-                                reload={reload}
-                                onEdit={() => setEditing(a)}
-                              />
+                              {/* 詳細は横に広い表（1060px）のセルの中にあるので、そのままだと表の幅まで広がり、
+                                  狭い画面では右側（売却・除却の入金先や仕訳の見込みの「内容」など）が隠れる。
+                                  見えている幅に合わせて左に留め、中の入力欄は折り返し、表はその中で横に動かせるようにする */}
+                              <div className="sticky left-0 w-[100cqw] min-w-0">
+                                <AssetDetail
+                                  clientId={id}
+                                  book={book}
+                                  asset={a}
+                                  canWrite={canWrite}
+                                  isCorp={isCorp}
+                                  journalLocked={journalLocked}
+                                  busy={busy}
+                                  run={run}
+                                  reload={reload}
+                                  onEdit={() => setEditing(a)}
+                                />
+                              </div>
                             </td>
                           </tr>
                         )}
@@ -468,13 +479,15 @@ function JournalBar({
         <span className="text-sm">
           この期の減価償却の仕訳は作成済みです（{book.journal.date}・{formatYen(book.journal.amount)}）。
         </span>
-        <Link
-          href={`/clients/${clientId}/ledgers?tab=journal&entry=${book.journal.entryIds[0]}&date=${book.journal.date}`}
+        <JournalLink
+          clientId={clientId}
+          entryId={book.journal.entryIds[0]}
+          date={book.journal.date}
           className="text-sm text-primary underline flex items-center gap-1"
         >
           <FileText className="size-3.5" />
           仕訳を見る
-        </Link>
+        </JournalLink>
         {canWrite && (
           <Button
             size="sm"
@@ -508,7 +521,10 @@ function JournalBar({
           size="sm"
           className="ml-auto"
           disabled={busy === "post" || book.missingAccounts.length > 0}
-          onClick={() => run("post", () => postDepreciationJournal(clientId, book.period.key))}
+          onClick={async () => {
+            if (!(await confirmClosingPeriod(clientId, book.period.startDate, book.period.endDate))) return;
+            run("post", () => postDepreciationJournal(clientId, book.period.key));
+          }}
         >
           {busy === "post" && <Loader2 className="size-4 animate-spin" />}
           減価償却の仕訳を作る
@@ -766,13 +782,15 @@ function DisposalInfo({
         )}
       </span>
       {d.journal && (
-        <Link
-          href={`/clients/${clientId}/ledgers?tab=journal&entry=${d.journal.entryId}&date=${d.journal.date}`}
+        <JournalLink
+          clientId={clientId}
+          entryId={d.journal.entryId}
+          date={d.journal.date}
           className="text-primary underline flex items-center gap-1"
         >
           <FileText className="size-3.5" />
           仕訳を見る
-        </Link>
+        </JournalLink>
       )}
       {canWrite && (
         <Button
@@ -891,6 +909,8 @@ function DisposalForm({
   );
   const sale = f.type === "sale";
   const p = preview;
+  // 見出しは手放し方の言葉で出す（「手放した日」では何の日か分かりにくい）
+  const dateLabel = sale ? "売却日" : "除却日";
   const totalDebit = p ? p.lines.reduce((s, l) => s + l.debit, 0) : 0;
   const totalCredit = p ? p.lines.reduce((s, l) => s + l.credit, 0) : 0;
 
@@ -903,11 +923,12 @@ function DisposalForm({
         </span>
       </div>
 
-      <div className="flex flex-wrap items-end gap-3">
-        <div>
+      {/* 狭い画面では1列に積み（欄は横いっぱい）、広い画面ではこれまでどおり横に並べる */}
+      <div className="grid grid-cols-1 gap-3 sm:flex sm:flex-wrap sm:items-end">
+        <div className="min-w-0">
           {label("種類")}
           {/* 2つを並べて選ばれている方を塗る */}
-          <div role="radiogroup" aria-label="売却か除却か" className="inline-flex rounded-lg border border-border bg-muted/30 p-0.5">
+          <div role="radiogroup" aria-label="売却か除却か" className="inline-flex max-w-full rounded-lg border border-border bg-muted/30 p-0.5">
             {(
               [
                 ["sale", "売却"],
@@ -930,19 +951,28 @@ function DisposalForm({
             ))}
           </div>
         </div>
-        <label className="text-sm">
-          {label("手放した日")}
-          <DateInput allowEmpty value={f.date} onChange={(v) => change({ date: v })} className={cn(fieldCls, "w-36")} />
+        {asset.kind !== "lump" && (
+          <div className="text-sm min-w-0">
+            {/* 売却代金と見比べられるよう、帳簿価額を入力欄と並べて見せる（自動計算で、入力はしない） */}
+            {label(p ? `${sale ? "売却" : "除却"}時の帳簿価額` : "帳簿価額", p ? "（自動計算）" : "（期首・自動計算）")}
+            <div className="w-full sm:w-36 py-2 text-left sm:text-right font-mono text-base font-bold text-foreground">
+              {p ? formatYen(p.bookValue) : asset.current ? formatYen(asset.current.openingBook) : "—"}
+            </div>
+          </div>
+        )}
+        <label className="text-sm min-w-0">
+          {label(dateLabel)}
+          <DateInput allowEmpty value={f.date} onChange={(v) => change({ date: v })} className={cn(fieldCls, "sm:w-36")} />
         </label>
         {sale && (
           <>
-            <label className="text-sm">
+            <label className="text-sm min-w-0">
               {label("売却代金", "（税込）")}
-              <AmountInput value={f.salePrice} onChange={(v) => change({ salePrice: v })} className={cn(fieldCls, "w-36 text-right")} />
+              <AmountInput value={f.salePrice} onChange={(v) => change({ salePrice: v })} className={cn(fieldCls, "sm:w-36 text-right")} />
             </label>
-            <label className="text-sm">
-              {label("入金先の科目")}
-              <select value={f.saleAccountId} onChange={(e) => change({ saleAccountId: e.target.value })} className={cn(fieldCls, "w-44")}>
+            <label className="text-sm min-w-0">
+              {label("入金先")}
+              <select value={f.saleAccountId} onChange={(e) => change({ saleAccountId: e.target.value })} className={cn(fieldCls, "sm:w-44")}>
                 {book.receiptAccounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.code} {a.name}
@@ -950,12 +980,12 @@ function DisposalForm({
                 ))}
               </select>
             </label>
-            <label className="text-sm">
-              {label("売却代金の税区分")}
+            <label className="text-sm min-w-0">
+              {label("税区分", "（売却代金の）")}
               <select
                 value={f.saleTaxCategory}
                 onChange={(e) => change({ saleTaxCategory: e.target.value as TaxCategoryCode })}
-                className={cn(fieldCls, "w-60")}
+                className={cn(fieldCls, "sm:w-60")}
               >
                 {SALE_TAX_CATEGORIES.map((code) => (
                   <option key={code} value={code}>
@@ -981,7 +1011,7 @@ function DisposalForm({
         <Button size="sm" variant="ghost" onClick={onClose} disabled={busy === "create"}>
           やめる
         </Button>
-        {!f.date && <span className="text-xs text-muted-foreground">手放した日を入れると、見込みを出せます。</span>}
+        {!f.date && <span className="text-xs text-muted-foreground">{dateLabel}を入れると、見込みを出せます。</span>}
       </div>
 
       {error && <Note tone="warning">{error}</Note>}
@@ -1000,7 +1030,7 @@ function DisposalForm({
                   {!p.depreciationIncluded && <span className="text-muted-foreground">（減価償却の仕訳に計上済み）</span>}
                 </span>
                 <span>
-                  手放した時点の帳簿価額 <span className="font-mono">{formatYen(p.bookValue)}</span>
+                  {sale ? "売却" : "除却"}時の帳簿価額 <span className="font-mono">{formatYen(p.bookValue)}</span>
                 </span>
               </>
             )}
@@ -1020,7 +1050,7 @@ function DisposalForm({
           {p.mode === "journal" && p.type === "sale" && (
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-xs font-bold text-muted-foreground">消費税の経理方式</span>
-              <div role="radiogroup" aria-label="消費税の経理方式" className="inline-flex rounded-lg border border-border bg-muted/30 p-0.5">
+              <div role="radiogroup" aria-label="消費税の経理方式" className="inline-flex max-w-full rounded-lg border border-border bg-muted/30 p-0.5">
                 {(
                   [
                     [false, "税込経理"],

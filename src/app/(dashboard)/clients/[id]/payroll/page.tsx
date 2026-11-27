@@ -33,6 +33,7 @@ import { getClient } from "@/actions/clients";
 import { MonthInput } from "@/components/ui/month-input";
 import { handleBarKeyNav } from "@/lib/key-nav";
 import { PayrollImport } from "./payroll-import";
+import { IconButton } from "@/components/ui/icon-button";
 
 function currentMonth(): string {
   const d = new Date();
@@ -413,40 +414,36 @@ export default function PayrollPage({
                           <div className="flex items-center justify-end gap-1">
                             {r.status === "pending" ? (
                               <>
-                                <button
+                                <IconButton unstyled label="仕訳化する"
                                   onClick={() => handleJournalize(r)}
                                   disabled={isBusy || r.gross_salary <= 0}
-                                  title="仕訳化"
                                   className="p-1.5 rounded hover:bg-muted text-primary disabled:opacity-40"
                                 >
                                   {isBusy ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle className="size-4" />}
-                                </button>
-                                <button
+                                </IconButton>
+                                <IconButton unstyled label="編集する"
                                   onClick={() => openEdit(r)}
                                   className="p-1.5 rounded hover:bg-muted text-muted-foreground"
-                                  title="編集"
                                 >
                                   <Pencil className="size-4" />
-                                </button>
+                                </IconButton>
                               </>
                             ) : (
-                              <button
+                              <IconButton unstyled label="仕訳化を取り消す"
                                 onClick={() => handleUnjournalize(r)}
                                 disabled={isBusy}
-                                title="仕訳化を取り消す"
                                 className="p-1.5 rounded hover:bg-muted text-muted-foreground"
                               >
                                 {isBusy ? <Loader2 className="size-4 animate-spin" /> : <RotateCcw className="size-4" />}
-                              </button>
+                              </IconButton>
                             )}
-                            <button
+                            <IconButton unstyled label="削除する"
                               onClick={() => handleDelete(r)}
                               disabled={isBusy}
                               className="p-1.5 rounded hover:bg-muted text-destructive"
-                              title="削除"
                             >
                               <Trash2 className="size-4" />
-                            </button>
+                            </IconButton>
                           </div>
                         </td>
                       </tr>
@@ -472,9 +469,9 @@ export default function PayrollPage({
           >
             <div className="flex flex-wrap items-center justify-between px-5 py-4 border-b border-border gap-2">
               <h2 className="font-bold">{editingId ? "給与を編集" : "給与を追加"}（{month.slice(0, 7)}）</h2>
-              <button onClick={() => setShowForm(false)} className="p-1 rounded hover:bg-muted">
+              <IconButton unstyled label="閉じる" onClick={() => setShowForm(false)} className="p-1 rounded hover:bg-muted">
                 <X className="size-5" />
-              </button>
+              </IconButton>
             </div>
             <div className="p-5 space-y-4" onKeyDown={handleBarKeyNav}>
               <div className="grid grid-cols-2 gap-3">

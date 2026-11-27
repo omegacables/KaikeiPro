@@ -29,7 +29,8 @@ function inferPlClassification(
   if (category === "revenue") {
     // 固定資産の売却益は特別利益（売上高に入れると営業利益が膨らむ）
     if (/固定資産売却益/.test(name)) return "extraordinary_gain";
-    if (/利息|配当|雑収入|為替差益|有価証券/.test(name)) return "non_op_revenue";
+    // 貸倒引当金の戻入益・償却債権取立益なども本業の売上ではないので営業外収益
+    if (/利息|配当|雑収入|為替差益|有価証券|戻入|償却債権取立|受取保険金|補助金|助成金/.test(name)) return "non_op_revenue";
     return "sales";
   }
   if (category === "expense") {
@@ -173,7 +174,7 @@ export async function getTrialBalance(
 }
 
 // 棚卸関連の勘定科目名
-const INVENTORY_ACCOUNT_NAMES = ["商品", "製品", "仕掛品", "原材料", "貯蔵品", "半製品"];
+const INVENTORY_ACCOUNT_NAMES = ["棚卸資産", "商品", "製品", "仕掛品", "原材料", "貯蔵品", "半製品"];
 
 export interface InventoryScheduleRow {
   code: string;
@@ -220,7 +221,7 @@ export async function getInventorySchedule(
     account_id: string;
     debit_amount: number;
     credit_amount: number;
-    journal_entries: { client_id: string; entry_date: string };
+    journal_entries: { client_id: string; entry_date: string; source: string | null };
   };
   const priorLines = await fetchAllRows<AggLine>((from, to) =>
     supabase
@@ -237,7 +238,7 @@ export async function getInventorySchedule(
   const periodLines = await fetchAllRows<AggLine>((from, to) =>
     supabase
       .from("journal_entry_lines")
-      .select(`account_id, debit_amount, credit_amount, journal_entries!inner ( client_id, entry_date )`)
+      .select(`account_id, debit_amount, credit_amount, journal_entries!inner ( client_id, entry_date, source )`)
       .eq("journal_entries.client_id", clientId)
       .eq("journal_entries.needs_review", false)
       .gte("journal_entries.entry_date", fiscalYearStart)
@@ -255,11 +256,19 @@ export async function getInventorySchedule(
     openingMap.set(line.account_id, prev + line.debit_amount - line.credit_amount);
   }
 
+  // 期首日付けの開始仕訳（期首残高・前期繰越）は、期中の増減ではなく期首の残高に入れる（元帳と同じ）
+  const isOpeningEntry = (l: AggLine) =>
+    l.journal_entries.entry_date === fiscalYearStart && l.journal_entries.source === "closing";
+  for (const line of periodLines) {
+    if (!inventoryIds.has(line.account_id) || !isOpeningEntry(line)) continue;
+    openingMap.set(line.account_id, (openingMap.get(line.account_id) ?? 0) + line.debit_amount - line.credit_amount);
+  }
+
   // Calculate period movements
   const increaseMap = new Map<string, number>();
   const decreaseMap = new Map<string, number>();
   for (const line of periodLines) {
-    if (!inventoryIds.has(line.account_id)) continue;
+    if (!inventoryIds.has(line.account_id) || isOpeningEntry(line)) continue;
     const prevInc = increaseMap.get(line.account_id) ?? 0;
     const prevDec = decreaseMap.get(line.account_id) ?? 0;
     increaseMap.set(line.account_id, prevInc + line.debit_amount);

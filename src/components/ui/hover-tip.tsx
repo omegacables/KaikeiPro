@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 /**
  * 中身にマウスを重ねると、すぐ言葉を出す（吹き出し）。ボタンの中のアイコンなど、
  * IconButton を使えない場所に使う（ボタンの中にボタンは置けないため）。
+ * 中のボタンなどにキーボードで移ったときも出す。
  * ブラウザ標準の title は表示まで1秒ほどかかり、気づかれないことが多い。
  * 吹き出しは画面の一番上の層（portal）に出し、表や枠で切り取られないようにする。
  */
@@ -23,7 +24,7 @@ export function HoverTip({ label, children, className }: { label: string; childr
   const hide = useCallback(() => setTip(null), []);
   return (
     <>
-      <span ref={ref} onMouseEnter={show} onMouseLeave={hide} aria-label={label} className={cn("inline-flex", className)}>
+      <span ref={ref} onMouseEnter={show} onMouseLeave={hide} onFocus={show} onBlur={hide} aria-label={label} className={cn("inline-flex", className)}>
         {children}
       </span>
       {tip !== null &&

@@ -5,7 +5,8 @@
  *   - 売上の科目の借方（返品・値引き・取消）は「対価の返還」、仕入の科目の貸方は「仕入返還」として分けて出す
  *   - 仕入は用途区分（課税売上対応・非課税売上対応・共通）ごと。用途区分の無い行は「共通」に入れる
  *   - 税率の無い取引（免税・非課税・対象外・地方消費税貨物割）は「10%分」の表に出す
- *   - 金額はすべて正の数（返還の行も正の数で、区分の名前で返還だと分かるようにする）
+ *   - 金額は正の数（返還の行も正の数で、区分の名前で返還だと分かるようにする）。
+ *     ただし返還の行が無い区分（対象外売上・非課税仕入・対象外仕入）は向きのとおり差し引く
  */
 
 import { taxCategoryInfo } from "@/lib/tax-category";
@@ -64,6 +65,9 @@ const PURCHASE_ROWS = (rate: "10" | "8"): PurchaseRowDef[] => {
 
 const empty = (): SummaryCell => ({ count: 0, gross: 0, net: 0, tax: 0 });
 
+/** 返還の行が無い区分（逆向きの行は、その区分の中で差し引く） */
+const NO_RETURN_ROW = new Set(["sales|out_of_scope", "purchase|exempt", "purchase|out_of_scope"]);
+
 /** 行の置き場所（どの表のどの区分か） */
 function placeOf(l: SummaryLine): { rate: "10" | "8"; side: "sales" | "purchase"; key: string } | null {
   if (l.code === "none") return null;
@@ -90,19 +94,23 @@ function placeOf(l: SummaryLine): { rate: "10" | "8"; side: "sales" | "purchase"
 
 export function buildConsumptionTaxTable(lines: SummaryLine[]): SummaryTab[] {
   const cells = new Map<string, SummaryCell>();
-  const add = (k: string, l: SummaryLine) => {
+  // 返還の行がある区分は、返還を別の行に分けるので正の数で足す。
+  // 返還の行が無い区分（対象外売上・非課税仕入・対象外仕入）は、逆向きの行（売上の科目の借方など）を
+  // 正の数で足すと二重に増えてしまう（固定資産の売却で借方に書いた売却益 110,000 が対象外売上に足されていた）。
+  // そこでこれらは向きのとおり差し引きする（表示は「減らす分」として出る）
+  const add = (k: string, l: SummaryLine, signed = false) => {
     const c = cells.get(k) ?? empty();
     c.count++;
-    c.gross += Math.abs(l.gross);
-    c.net += Math.abs(l.net);
-    c.tax += Math.abs(l.tax);
+    c.gross += signed ? l.gross : Math.abs(l.gross);
+    c.net += signed ? l.net : Math.abs(l.net);
+    c.tax += signed ? l.tax : Math.abs(l.tax);
     cells.set(k, c);
   };
   for (const l of lines) {
     if (l.needsReview) continue;
     const p = placeOf(l);
     if (!p) continue;
-    add(`${p.rate}|${p.side}|${p.key}`, l);
+    add(`${p.rate}|${p.side}|${p.key}`, l, NO_RETURN_ROW.has(`${p.side}|${p.key}`));
     // 経過措置の仕入は、仕入の内訳としても別に出す
     if (p.side === "purchase" && taxCategoryInfo(l.code)?.transitionRate) add(`${p.rate}|purchase|transition`, l);
   }

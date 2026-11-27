@@ -1,5 +1,7 @@
 "use client";
 
+import { takeInboxHandoffs } from "@/lib/inbox-handoff";
+import { getCardAccounts } from "@/actions/cards";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useParams } from "next/navigation";
 import {
@@ -22,14 +24,10 @@ import { cn, formatCurrency } from "@/lib/utils";
 import {
   createJournalEntry,
   importJournalEntries,
-  type JournalImportRow,
+  type JournalImportVoucher,
   type JournalImportResult,
 } from "@/actions/journals";
-import {
-  importBankJournalEntries,
-  type BankCsvSuggestion,
-  type BankImportResult,
-} from "@/actions/bank-csv-ai";
+import { type BankCsvSuggestion } from "@/actions/bank-csv-ai";
 import { reconcileBankDeposits } from "@/actions/deposit-csv-ai";
 import { type JournalCsvSuggestion } from "@/actions/journal-csv-ai";
 import { getAccounts } from "@/actions/accounts";
@@ -44,10 +42,12 @@ import { getSubAccounts, ensureSubAccounts, type SubAccount } from "@/actions/su
 import { getJournalPatterns } from "@/actions/journal-patterns";
 import { associateAccountIds, suggestEntries, type JournalPattern, type EntrySuggestion, type LineFill } from "@/lib/journal-association";
 import { PartnerInput } from "@/components/ui/partner-input";
-import { defaultTaxCategory, taxCategoryInfo } from "@/lib/tax-category";
+import { defaultTaxCategory, taxCategoryAllowed, taxCategoryInfo, taxCategoryOnAccountChange } from "@/lib/tax-category";
+import { checkStatementVoucher } from "@/lib/bank-reference";
 import { useClientRole } from "@/lib/use-client-role";
 import { handleBarKeyNav } from "@/lib/key-nav";
-import { withholdingOnFee, FEE_ACCOUNT, pickWithholdingAccount } from "@/lib/withholding";
+import { withholdingOnFee, FEE_ACCOUNT, pickWithholdingAccount, planWithholdingDeduction } from "@/lib/withholding";
+import { IconButton } from "@/components/ui/icon-button";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -101,7 +101,7 @@ export default function JournalsPage() {
       if (!res.ok) throw new Error(res.error);
       const analysis = res.data;
       setImportSuggestions(
-        analysis.suggestions.map((s) => ({ ...s, selected: s.confidence >= 0.5 }))
+        analysis.suggestions.map((s) => ({ ...s, selected: s.balanced && s.confidence >= 0.5 }))
       );
       setImportWarnings(analysis.warnings);
     } catch (err) {
@@ -120,9 +120,9 @@ export default function JournalsPage() {
     if (importInputRef.current) importInputRef.current.value = "";
   };
 
-  const updateImportSuggestion = (rowIdx: number, patch: Partial<EditableJournalSuggestion>) => {
+  const updateImportSuggestion = (key: string, patch: Partial<EditableJournalSuggestion>) => {
     setImportSuggestions((prev) =>
-      prev.map((s) => (s.rowIdx === rowIdx ? { ...s, ...patch } : s))
+      prev.map((s) => (s.key === key ? { ...s, ...patch } : s))
     );
   };
 
@@ -131,15 +131,13 @@ export default function JournalsPage() {
     if (selected.length === 0) return;
     setImporting(true);
     try {
-      const rows: JournalImportRow[] = selected.map((s) => ({
+      const vouchers: JournalImportVoucher[] = selected.map((s) => ({
         date: s.date,
-        debitAccountCode: s.debitAccountCode,
-        debitAmount: s.debitAmount,
-        creditAccountCode: s.creditAccountCode,
-        creditAmount: s.creditAmount,
         description: s.description,
+        lines: s.lines.map((l) => ({ accountCode: l.accountCode, debit: l.debit, credit: l.credit, taxCategory: l.taxCategory })),
+        sourceRows: s.rowIdxs.map((i) => i + 2),
       }));
-      const result = await importJournalEntries(id, rows);
+      const result = await importJournalEntries(id, vouchers);
       setImportResult(result);
       if (result.errors.length === 0) {
         handleClearImport();
@@ -156,16 +154,42 @@ export default function JournalsPage() {
   type EditableSuggestion = BankCsvSuggestion & { selected: boolean; statementLineId?: string };
   const [bankFile, setBankFile] = useState<File | null>(null);
   const [bankKind, setBankKind] = useState<"bank" | "card">("bank");
+  // カードの明細のとき、どのカードの利用か（登録した行をカード取引の画面にも載せるため）。
+  // 登録カードが1枚ならそれを選んでおく。0枚なら仕訳だけ作る
+  const [cardAccounts, setCardAccounts] = useState<{ id: string; label: string }[]>([]);
+  const [bankCardAccountId, setBankCardAccountId] = useState<string>("");
+  useEffect(() => {
+    if (bankKind !== "card") return;
+    getCardAccounts(id)
+      .then((rows) => {
+        const list = rows
+          .filter((c) => c.is_active)
+          .map((c) => ({ id: c.id, label: `${c.card_name}（${c.card_number_masked}）` }));
+        setCardAccounts(list);
+        setBankCardAccountId((cur) => (list.some((c) => c.id === cur) ? cur : list.length === 1 ? list[0].id : ""));
+      })
+      .catch(() => setCardAccounts([]));
+  }, [bankKind, id]);
   const [bankAnalyzing, setBankAnalyzing] = useState(false);
   const [bankSuggestions, setBankSuggestions] = useState<EditableSuggestion[]>([]);
   const [bankWarnings, setBankWarnings] = useState<string[]>([]);
   const [bankParseError, setBankParseError] = useState<string | null>(null);
   const [bankImporting, setBankImporting] = useState(false);
-  const [bankResult, setBankResult] = useState<BankImportResult | null>(null);
+  const [bankResult, setBankResult] = useState<JournalImportResult | null>(null);
   // 入金(in)行を入金消込にも登録するか（オプトイン・既定ON）
   const [reconcileOnImport, setReconcileOnImport] = useState(true);
   const [reconcileMsg, setReconcileMsg] = useState<string | null>(null);
   const bankInputRef = useRef<HTMLInputElement>(null);
+  // AIで取り込む箱に表を入れたら、候補の表が出る枠まで画面を動かす。
+  // 枠は箱よりずっと下にあり、動かさないと「表がない」ように見える
+  const importCardRef = useRef<HTMLDivElement>(null);
+  const bankCardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (importFile) importCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [importFile]);
+  useEffect(() => {
+    if (bankFile) bankCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [bankFile]);
 
   // AIの取込箱から渡された通帳・カード明細の表（CSV・Excel）をAIで解析する
   const analyzeBankTable = async (file: File, table: InboxTable, kind: "bank" | "card") => {
@@ -183,7 +207,7 @@ export default function JournalsPage() {
       if (!res.ok) throw new Error(res.error);
       const analysis = res.data;
       setBankSuggestions(
-        analysis.suggestions.map((s) => ({ ...s, selected: s.confidence >= 0.5 }))
+        analysis.suggestions.map((s) => ({ ...s, selected: s.confidence >= 0.5 && !s.problem && !s.alreadyBooked }))
       );
       setBankWarnings(analysis.warnings);
     } catch (err) {
@@ -202,7 +226,7 @@ export default function JournalsPage() {
     setBankKind(res.subtype);
     setBankParseError(null);
     setBankResult(null);
-    setBankSuggestions(res.suggestions.map((s) => ({ ...s, selected: s.confidence >= 0.5 })));
+    setBankSuggestions(res.suggestions.map((s) => ({ ...s, selected: s.confidence >= 0.5 && !s.problem && !s.alreadyBooked })));
     setBankWarnings(res.warnings);
   };
 
@@ -215,11 +239,62 @@ export default function JournalsPage() {
     if (bankInputRef.current) bankInputRef.current.value = "";
   };
 
+  /**
+   * 候補の明細1行の科目・金額をその場で直す。直したら、借方と貸方・明細の金額と合っているかを確かめ直す
+   * （合わなければ登録できないよう選択を外し、直って合えば選び直す）。
+   */
+  const updateSuggestionLine = (rowIdx: number, lineIdx: number, patch: { accountId?: string; amount?: number; side: "debit" | "credit" }) => {
+    setBankSuggestions((prev) =>
+      prev.map((s) => {
+        if (s.rowIdx !== rowIdx) return s;
+        const lines = s.lines.map((l, i) => {
+          if (i !== lineIdx) return l;
+          let next = { ...l };
+          if (patch.accountId !== undefined) {
+            const acc = accounts.find((a) => a.id === patch.accountId);
+            next = {
+              ...next,
+              accountCode: acc?.code ?? "",
+              accountName: acc?.name ?? "",
+              // 補助科目は科目ごとのものなので、科目を変えたら外す。税区分は新しい科目の初期値にする
+              subAccountId: null,
+              subAccountName: null,
+              taxCategory: acc ? defaultTaxCategory(acc.categoryType, acc.name, patch.side) : null,
+            };
+          }
+          if (patch.amount !== undefined) next = { ...next, [patch.side]: patch.amount };
+          return next;
+        });
+        const isMoney = (code: string) => {
+          const name = accounts.find((a) => a.code === code)?.name ?? "";
+          return bankKind === "card" ? name === "未払金" : /預金/.test(name);
+        };
+        const problem = lines.some((l) => !l.accountName)
+          ? "科目が選ばれていない行があります"
+          : checkStatementVoucher(lines, s.amount, s.direction, isMoney);
+        return { ...s, lines, problem, selected: problem ? false : s.problem ? !s.alreadyBooked : s.selected };
+      })
+    );
+  };
+
   const updateSuggestion = (rowIdx: number, patch: Partial<EditableSuggestion>) => {
     setBankSuggestions((prev) =>
       prev.map((s) => (s.rowIdx === rowIdx ? { ...s, ...patch } : s))
     );
   };
+
+  // 証憑管理の「AIで取り込む」の箱に通帳・カード明細・仕訳の表を入れたときは、候補をこの画面に預けてある。
+  // 開いたら受け取って候補の表に出す（ファイルを入れ直さなくてよいように）
+  useEffect(() => {
+    for (const h of takeInboxHandoffs(id)) {
+      const file = new File([], h.fileName);
+      if (h.type === "statement") showStatementSuggestions(file, h.result);
+      else if (h.kind === "journal") analyzeJournalTable(file, h.table);
+      else analyzeBankTable(file, h.table, h.kind);
+    }
+    // 開いたときに一度だけ受け取る
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
   const handleBankImport = async () => {
     const selected = bankSuggestions.filter((s) => s.selected);
@@ -227,16 +302,26 @@ export default function JournalsPage() {
     setBankImporting(true);
     setReconcileMsg(null);
     try {
-      const result = await importBankJournalEntries(
+      // 仕訳CSVの取込と同じ登録の仕組みを使う（何行でも・税区分・補助科目つき）
+      const result = await importJournalEntries(
         id,
         selected.map((s) => ({
           date: s.date,
-          debitAccountCode: s.debitAccountCode,
-          creditAccountCode: s.creditAccountCode,
-          amount: s.amount,
           description: s.memo,
+          lines: s.lines.map((l) => ({
+            accountCode: l.accountCode,
+            debit: l.debit,
+            credit: l.credit,
+            taxCategory: l.taxCategory,
+            subAccountId: l.subAccountId,
+          })),
+          sourceRows: [s.rowIdx + 1],
           statementLineId: s.statementLineId ?? null,
-        }))
+          cardUse: bankKind === "card" ? { amount: s.amount, direction: s.direction, description: s.description || s.memo } : null,
+        })),
+        bankKind === "card"
+          ? { source: "card", cardAccountId: bankCardAccountId || null }
+          : { source: "bank" }
       );
       setBankResult(result);
 
@@ -328,8 +413,10 @@ export default function JournalsPage() {
   };
   const removeDebitLine = (idx: number) => setDebitLines((prev) => prev.filter((_, i) => i !== idx));
   const removeCreditLine = (idx: number) => setCreditLines((prev) => prev.filter((_, i) => i !== idx));
-  // 科目を変えたら、補助科目は外し、税区分はその科目の初期値にする
-  const withField = (l: InputLine, field: string, value: unknown): InputLine => {
+  // 科目を変えたら、補助科目は外し、税区分はその科目の初期値にする（8%軽減などの課税の区分は残す。
+  // 打ち直しの途中で科目が空になる間も、税区分は消さない）
+  // side: 借方・貸方。固定資産の科目は、買った（借方の）行だけ「課税仕入10%」を初期値にする
+  const withField = (l: InputLine, field: string, value: unknown, side?: "debit" | "credit"): InputLine => {
     if (field !== "account") return { ...l, [field]: value } as InputLine;
     if (value === l.account) return l;
     const acc = accounts.find((a) => a.id === value);
@@ -337,13 +424,13 @@ export default function JournalsPage() {
       ...l,
       account: value as string,
       sub: EMPTY_SUB,
-      tax: acc ? defaultTaxCategory(acc.categoryType, acc.name) ?? "" : "",
+      tax: acc ? taxCategoryOnAccountChange(l.tax, acc.categoryType, acc.name, side) ?? "" : l.tax,
     };
   };
   const updateDebitLine = (idx: number, field: string, value: unknown) =>
-    setDebitLines((prev) => prev.map((l, i) => (i === idx ? withField(l, field, value) : l)));
+    setDebitLines((prev) => prev.map((l, i) => (i === idx ? withField(l, field, value, "debit") : l)));
   const updateCreditLine = (idx: number, field: string, value: unknown) =>
-    setCreditLines((prev) => prev.map((l, i) => (i === idx ? withField(l, field, value) : l)));
+    setCreditLines((prev) => prev.map((l, i) => (i === idx ? withField(l, field, value, "credit") : l)));
 
   // ---- 連想（過去の仕訳と言葉の辞書から、科目・補助科目・摘要を候補に出す）----
   // 科目の欄: 「ドコモ」→ 通信費 のように、科目名・読みで見つからない言葉から科目を連想する
@@ -560,11 +647,10 @@ export default function JournalsPage() {
     const validDebits = debitWithAmount;
     const validCredits = creditWithAmount;
 
-    // 費用・収益の行の税区分（それ以外の行には付けない）
+    // 税区分は、その科目で選べるものだけ保存する（費用・収益の行、輸入の消費税の行、固定資産を買った行）
     const taxOf = (l: InputLine) => {
       const acc = accounts.find((a) => a.id === l.account);
-      const isPl = acc?.categoryType === "revenue" || acc?.categoryType === "expenses";
-      const info = isPl ? taxCategoryInfo(l.tax) : null;
+      const info = acc && taxCategoryAllowed(acc.categoryType, acc.name, l.tax) ? taxCategoryInfo(l.tax) : null;
       return { tax_category: info?.code ?? null, tax_rate: info ? info.rate : null };
     };
 
@@ -599,7 +685,8 @@ export default function JournalsPage() {
           client_id: id,
           entry_date: newEntry.date,
           description: desc,
-          status: "draft",
+          // 人が自分で入力して登録したものなので、最初から確認済（下書きは自動で作られた仕訳だけ）
+          status: "confirmed",
           source: "manual",
           created_by: uid,
         },
@@ -657,6 +744,7 @@ export default function JournalsPage() {
 
       {/* CSV/Excel AI仕訳インポート（AIで取り込む箱に仕訳の表を入れたとき） */}
       {(importFile || importResult) && (
+      <div ref={importCardRef} className="scroll-mt-24">
       <Card className="mb-6 border-dashed border-primary/40">
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -692,18 +780,18 @@ export default function JournalsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium truncate">{importFile.name}</p>
                     <p className="text-xs text-muted-foreground">
-                      {(importFile.size / 1024).toFixed(0)} KB
+                      {importFile.size > 0 ? `${(importFile.size / 1024).toFixed(0)} KB` : "証憑管理から"}
                       {importAnalyzing && " / AI解析中..."}
                       {!importAnalyzing && importSuggestions.length > 0 && ` / ${importSuggestions.length}件の仕訳候補`}
                     </p>
                   </div>
                   {!importAnalyzing && !importing && (
-                    <button
+                    <IconButton unstyled label="選んだファイルを外す"
                       onClick={handleClearImport}
                       className="size-6 rounded-full bg-foreground/70 text-background flex items-center justify-center"
                     >
                       <X className="size-3.5" />
-                    </button>
+                    </IconButton>
                   )}
                 </div>
               ) : null}
@@ -737,7 +825,7 @@ export default function JournalsPage() {
             </div>
           )}
 
-          {/* AIプレビュー（編集可能） */}
+          {/* AIプレビュー: 伝票ごとに1行。科目・金額は表のとおり（直すときは登録後に仕訳帳の「修正する」から） */}
           {importSuggestions.length > 0 && (
             <div className="mt-4 overflow-x-auto rounded-lg border border-border">
               <table className="w-full text-xs" onKeyDown={handleBarKeyNav}>
@@ -746,91 +834,78 @@ export default function JournalsPage() {
                     <th className="px-2 py-1.5 w-8">
                       <input
                         type="checkbox"
-                        checked={importSuggestions.every((s) => s.selected)}
+                        aria-label="登録できる仕訳をすべて選ぶ"
+                        checked={importSuggestions.filter((s) => s.balanced).every((s) => s.selected)}
                         onChange={(e) => {
                           const checked = e.target.checked;
-                          setImportSuggestions((prev) => prev.map((s) => ({ ...s, selected: checked })));
+                          setImportSuggestions((prev) => prev.map((s) => ({ ...s, selected: checked && s.balanced })));
                         }}
                       />
                     </th>
                     <th className="text-left px-2 py-1.5 font-bold text-muted-foreground">日付</th>
                     <th className="text-left px-2 py-1.5 font-bold text-muted-foreground">借方</th>
-                    <th className="text-right px-2 py-1.5 font-bold text-muted-foreground">借方金額</th>
                     <th className="text-left px-2 py-1.5 font-bold text-muted-foreground">貸方</th>
-                    <th className="text-right px-2 py-1.5 font-bold text-muted-foreground">貸方金額</th>
                     <th className="text-left px-2 py-1.5 font-bold text-muted-foreground">摘要</th>
                     <th className="text-center px-2 py-1.5 font-bold text-muted-foreground">信頼度</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {importSuggestions.map((s) => (
-                    <tr key={s.rowIdx} className={cn("border-t border-border/50", !s.selected && "opacity-50")}>
-                      <td className="px-2 py-1 text-center">
-                        <input
-                          type="checkbox"
-                          checked={s.selected}
-                          onChange={(e) => updateImportSuggestion(s.rowIdx, { selected: e.target.checked })}
-                        />
-                      </td>
-                      <td className="px-2 py-1">
-                        <DateInput allowEmpty value={s.date}
-                          onChange={(v) => updateImportSuggestion(s.rowIdx, { date: v })}
-                          className="bg-transparent border-0 text-xs w-28" />
-                      </td>
-                      <td className="px-2 py-1">
-                        <input
-                          type="text"
-                          value={s.debitAccountCode}
-                          onChange={(e) => updateImportSuggestion(s.rowIdx, { debitAccountCode: e.target.value })}
-                          className="bg-transparent border-0 text-xs w-16"
-                          title={s.debitAccountName}
-                        />
-                        <span className="text-muted-foreground text-[10px] block">{s.debitAccountName}</span>
-                      </td>
-                      <td className="px-2 py-1 text-right">
-                        <AmountInput
-                          value={String(s.debitAmount ?? "")}
-                          onChange={(v) => updateImportSuggestion(s.rowIdx, { debitAmount: Number(v || 0) })}
-                          className="bg-transparent border-0 text-xs w-24 text-right"
-                        />
-                      </td>
-                      <td className="px-2 py-1">
-                        <input
-                          type="text"
-                          value={s.creditAccountCode}
-                          onChange={(e) => updateImportSuggestion(s.rowIdx, { creditAccountCode: e.target.value })}
-                          className="bg-transparent border-0 text-xs w-16"
-                          title={s.creditAccountName}
-                        />
-                        <span className="text-muted-foreground text-[10px] block">{s.creditAccountName}</span>
-                      </td>
-                      <td className="px-2 py-1 text-right">
-                        <AmountInput
-                          value={String(s.creditAmount ?? "")}
-                          onChange={(v) => updateImportSuggestion(s.rowIdx, { creditAmount: Number(v || 0) })}
-                          className="bg-transparent border-0 text-xs w-24 text-right"
-                        />
-                      </td>
-                      <td className="px-2 py-1">
-                        <input
-                          type="text"
-                          value={s.description}
-                          onChange={(e) => updateImportSuggestion(s.rowIdx, { description: e.target.value })}
-                          className="bg-transparent border-0 text-xs w-full"
-                        />
-                      </td>
-                      <td className="px-2 py-1 text-center">
-                        <span className={cn(
-                          "inline-block px-1.5 py-0.5 rounded text-[10px]",
-                          s.confidence >= 0.7 ? "bg-emerald-500/10 text-success" :
-                          s.confidence >= 0.5 ? "bg-amber-500/10 text-warning" :
-                          "bg-destructive/10 text-destructive"
-                        )}>
-                          {(s.confidence * 100).toFixed(0)}%
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {importSuggestions.map((s) => {
+                    const side = (dc: "debit" | "credit") =>
+                      s.lines
+                        .filter((l) => l[dc] > 0)
+                        .map((l, i) => (
+                          <div key={i} className="whitespace-nowrap">
+                            <span className={cn(!l.accountName && "text-destructive")}>{l.accountName || `科目なし（${l.accountCode}）`}</span>{" "}
+                            <span className="font-mono">{formatCurrency(l[dc])}</span>
+                            {l.taxCategory && (
+                              <span className="ml-1 text-[10px] text-muted-foreground">{taxCategoryInfo(l.taxCategory)?.name ?? l.taxCategory}</span>
+                            )}
+                          </div>
+                        ));
+                    return (
+                      <tr key={s.key} className={cn("border-t border-border/50 align-top", !s.selected && "opacity-50")}>
+                        <td className="px-2 py-1 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`${s.date} ${s.description} を登録する`}
+                            checked={s.selected}
+                            disabled={!s.balanced}
+                            onChange={(e) => updateImportSuggestion(s.key, { selected: e.target.checked })}
+                          />
+                        </td>
+                        <td className="px-2 py-1">
+                          <DateInput allowEmpty value={s.date}
+                            onChange={(v) => updateImportSuggestion(s.key, { date: v })}
+                            className="bg-transparent border-0 text-xs w-28" />
+                        </td>
+                        <td className="px-2 py-1">{side("debit")}</td>
+                        <td className="px-2 py-1">
+                          {side("credit")}
+                          {!s.balanced && <div className="text-destructive text-[10px] mt-0.5">借方と貸方の合計が合わないため登録できません</div>}
+                        </td>
+                        <td className="px-2 py-1">
+                          <input
+                            type="text"
+                            aria-label="摘要"
+                            value={s.description}
+                            onChange={(e) => updateImportSuggestion(s.key, { description: e.target.value })}
+                            className="bg-transparent border-0 text-xs w-full min-w-40"
+                          />
+                        </td>
+                        <td className="px-2 py-1 text-center">
+                          <span className={cn(
+                            "inline-block px-1.5 py-0.5 rounded text-[10px]",
+                            s.confidence >= 0.7 ? "bg-emerald-500/10 text-success" :
+                            s.confidence >= 0.5 ? "bg-amber-500/10 text-warning" :
+                            "bg-destructive/10 text-destructive"
+                          )}>
+                            {(s.confidence * 100).toFixed(0)}%
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -894,10 +969,12 @@ export default function JournalsPage() {
           )}
         </CardContent>
       </Card>
+      </div>
       )}
 
       {/* 通帳・カード明細 → AI仕訳（AIで取り込む箱に CSV・Excel・PDF の明細を入れたとき） */}
       {(bankFile || bankResult) && (
+      <div ref={bankCardRef} className="scroll-mt-24">
       <Card className="mb-6 border-dashed border-primary/40">
         <CardHeader className="pb-3">
           <CardTitle className="text-base flex items-center gap-2">
@@ -925,24 +1002,44 @@ export default function JournalsPage() {
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium truncate">{bankFile.name}</p>
                     <p className="text-xs text-muted-foreground">
-                      {(bankFile.size / 1024).toFixed(0)} KB
+                      {bankFile.size > 0 ? `${(bankFile.size / 1024).toFixed(0)} KB` : "証憑管理から"}
                       {bankAnalyzing && " / AI解析中..."}
                       {!bankAnalyzing && bankSuggestions.length > 0 && ` / ${bankSuggestions.length}件の仕訳候補`}
                     </p>
                   </div>
                   {!bankAnalyzing && !bankImporting && (
-                    <button
+                    <IconButton unstyled label="選んだファイルを外す"
                       onClick={handleClearBank}
                       className="size-6 rounded-full bg-foreground/70 text-background flex items-center justify-center"
                     >
                       <X className="size-3.5" />
-                    </button>
+                    </IconButton>
                   )}
                 </div>
               ) : null}
             </div>
 
             <div className="flex flex-col items-stretch justify-end shrink-0 gap-2">
+              {bankKind === "card" && cardAccounts.length > 0 && (
+                <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  どのカードの明細か（カード取引の画面にも載せます）
+                  <select
+                    value={bankCardAccountId}
+                    onChange={(e) => setBankCardAccountId(e.target.value)}
+                    className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                  >
+                    <option value="">選ばない（仕訳だけ作る）</option>
+                    {cardAccounts.map((c) => (
+                      <option key={c.id} value={c.id}>{c.label}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {bankKind === "card" && cardAccounts.length === 0 && (
+                <p className="text-xs text-muted-foreground max-w-[16rem]">
+                  カードを登録しておくと、ここで登録した行がカード取引の画面にも載ります（カード取引の画面の「カードを登録」）。
+                </p>
+              )}
               {bankKind === "bank" && <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
                 <input
                   type="checkbox"
@@ -978,7 +1075,7 @@ export default function JournalsPage() {
             </div>
           )}
 
-          {/* AIプレビュー */}
+          {/* AIプレビュー: 明細1行につき仕訳1本。科目・金額はこの表で直せる（直すと合っているかを確かめ直す） */}
           {bankSuggestions.length > 0 && (
             <div className="mt-4 overflow-x-auto rounded-lg border border-border">
               <table className="w-full text-xs" onKeyDown={handleBarKeyNav}>
@@ -987,89 +1084,102 @@ export default function JournalsPage() {
                     <th className="px-2 py-1.5 w-8">
                       <input
                         type="checkbox"
-                        checked={bankSuggestions.every((s) => s.selected)}
+                        aria-label="登録できる仕訳をすべて選ぶ"
+                        checked={bankSuggestions.filter((s) => !s.problem).every((s) => s.selected)}
                         onChange={(e) => {
                           const checked = e.target.checked;
-                          setBankSuggestions((prev) => prev.map((s) => ({ ...s, selected: checked })));
+                          setBankSuggestions((prev) => prev.map((s) => ({ ...s, selected: checked && !s.problem })));
                         }}
                       />
                     </th>
                     <th className="text-left px-2 py-1.5 font-bold text-muted-foreground">日付</th>
                     <th className="text-left px-2 py-1.5 font-bold text-muted-foreground">摘要</th>
-                    <th className="text-right px-2 py-1.5 font-bold text-muted-foreground">金額</th>
                     <th className="text-left px-2 py-1.5 font-bold text-muted-foreground">借方</th>
                     <th className="text-left px-2 py-1.5 font-bold text-muted-foreground">貸方</th>
                     <th className="text-center px-2 py-1.5 font-bold text-muted-foreground">信頼度</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {bankSuggestions.map((s) => (
-                    <tr
-                      key={s.rowIdx}
-                      className={cn(
-                        "border-t border-border/50",
-                        !s.selected && "opacity-50"
-                      )}
-                    >
-                      <td className="px-2 py-1 text-center">
-                        <input
-                          type="checkbox"
-                          checked={s.selected}
-                          onChange={(e) => updateSuggestion(s.rowIdx, { selected: e.target.checked })}
-                        />
-                      </td>
-                      <td className="px-2 py-1">
-                        <DateInput allowEmpty value={s.date}
-                          onChange={(v) => updateSuggestion(s.rowIdx, { date: v })}
-                          className="bg-transparent border-0 text-xs w-28" />
-                      </td>
-                      <td className="px-2 py-1">
-                        <input
-                          type="text"
-                          value={s.memo}
-                          onChange={(e) => updateSuggestion(s.rowIdx, { memo: e.target.value })}
-                          className="bg-transparent border-0 text-xs w-full"
-                        />
-                      </td>
-                      <td className="px-2 py-1 text-right">
-                        <AmountInput
-                          value={String(s.amount ?? "")}
-                          onChange={(v) => updateSuggestion(s.rowIdx, { amount: Number(v || 0) })}
-                          className="bg-transparent border-0 text-xs w-24 text-right"
-                        />
-                      </td>
-                      <td className="px-2 py-1">
-                        <input
-                          type="text"
-                          value={s.debitAccountCode}
-                          onChange={(e) => updateSuggestion(s.rowIdx, { debitAccountCode: e.target.value })}
-                          className="bg-transparent border-0 text-xs w-16"
-                          title={s.debitAccountName}
-                        />
-                        <span className="text-muted-foreground text-[10px] block">{s.debitAccountName}</span>
-                      </td>
-                      <td className="px-2 py-1">
-                        <input
-                          type="text"
-                          value={s.creditAccountCode}
-                          onChange={(e) => updateSuggestion(s.rowIdx, { creditAccountCode: e.target.value })}
-                          className="bg-transparent border-0 text-xs w-16"
-                          title={s.creditAccountName}
-                        />
-                        <span className="text-muted-foreground text-[10px] block">{s.creditAccountName}</span>
-                      </td>
-                      <td className="px-2 py-1 text-center">
-                        <span className={cn(
-                          "inline-block px-1.5 py-0.5 rounded text-[10px]",
-                          s.confidence >= 0.7 ? "bg-emerald-500/10 text-success" :
-                          s.confidence >= 0.5 ? "bg-amber-500/10 text-warning" :
-                          "bg-destructive/10 text-destructive"
-                        )}>
-                          {(s.confidence * 100).toFixed(0)}%
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
+                  {bankSuggestions.map((s) => {
+                    // 科目と金額はその場で直せる（AIの科目が違っていたとき、登録後に直しに行かなくてよいように）
+                    const side = (dc: "debit" | "credit") =>
+                      s.lines
+                        .map((l, i) => ({ l, i }))
+                        .filter(({ l }) => l[dc] > 0)
+                        .map(({ l, i }) => (
+                          <div key={i} className="mb-1 min-w-56">
+                            <div className="flex items-center gap-1">
+                              <div className="min-w-0 flex-1">
+                                <AccountLookup
+                                  value={accounts.find((a) => a.code === l.accountCode)?.id ?? ""}
+                                  onChange={(accountId) => updateSuggestionLine(s.rowIdx, i, { accountId, side: dc })}
+                                  accounts={accounts}
+                                />
+                              </div>
+                              <AmountInput
+                                value={String(l[dc])}
+                                onChange={(v) => updateSuggestionLine(s.rowIdx, i, { amount: Number(v) || 0, side: dc })}
+                                className="w-24 rounded border border-border bg-transparent px-1.5 py-1 text-right font-mono text-xs"
+                              />
+                            </div>
+                            <div className="text-[10px] text-muted-foreground">
+                              {l.subAccountName && <span className="mr-1">（{l.subAccountName}）</span>}
+                              {l.taxCategory && (taxCategoryInfo(l.taxCategory)?.name ?? l.taxCategory)}
+                            </div>
+                          </div>
+                        ));
+                    return (
+                      <tr key={s.rowIdx} className={cn("border-t border-border/50 align-top", !s.selected && "opacity-50")}>
+                        <td className="px-2 py-1 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`${s.date} ${s.memo} を登録する`}
+                            checked={s.selected}
+                            disabled={Boolean(s.problem)}
+                            onChange={(e) => updateSuggestion(s.rowIdx, { selected: e.target.checked })}
+                          />
+                        </td>
+                        <td className="px-2 py-1">
+                          <DateInput allowEmpty value={s.date}
+                            onChange={(v) => updateSuggestion(s.rowIdx, { date: v })}
+                            className="bg-transparent border-0 text-xs w-28" />
+                        </td>
+                        <td className="px-2 py-1 min-w-60">
+                          <input
+                            type="text"
+                            aria-label="摘要"
+                            value={s.memo}
+                            onChange={(e) => updateSuggestion(s.rowIdx, { memo: e.target.value })}
+                            className="bg-transparent border-0 text-xs w-full min-w-40"
+                          />
+                          <div className="text-[10px] text-muted-foreground">
+                            明細: {s.description}（{s.direction === "in" ? "入金" : "出金"} {formatCurrency(s.amount)}）
+                          </div>
+                          {s.problem && <div className="text-destructive text-[10px] mt-0.5">{s.problem}。このままでは登録できません</div>}
+                          {s.alreadyBooked && (
+                            <div className="text-warning text-[10px] mt-0.5">
+                              入力済みかもしれません（{s.alreadyBooked.date}「{s.alreadyBooked.description || "摘要なし"}」）。二重にならないよう、チェックを外しています
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-2 py-1">{side("debit")}</td>
+                        <td className="px-2 py-1">
+                          {side("credit")}
+
+                        </td>
+                        <td className="px-2 py-1 text-center">
+                          <span className={cn(
+                            "inline-block px-1.5 py-0.5 rounded text-[10px]",
+                            s.confidence >= 0.7 ? "bg-emerald-500/10 text-success" :
+                            s.confidence >= 0.5 ? "bg-amber-500/10 text-warning" :
+                            "bg-destructive/10 text-destructive"
+                          )}>
+                            {(s.confidence * 100).toFixed(0)}%
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1135,6 +1245,7 @@ export default function JournalsPage() {
           )}
         </CardContent>
       </Card>
+      </div>
       )}
 
       {/* 新規仕訳フォーム（常時表示） */}
@@ -1186,9 +1297,9 @@ export default function JournalsPage() {
                               <div className="flex items-center gap-1">
                                 <AccountLookup accounts={accounts} value={dl.account} onChange={(v) => updateDebitLine(idx, "account", v)} inputRef={(el) => setGridRef(idx, 1, el)} onKeyDown={(e) => handleGridKeyDown(idx, 1, e)} associate={associate} />
                                 {debitLines.length > 1 && (
-                                  <button onClick={() => removeDebitLine(idx)} className="text-destructive hover:text-destructive/80 shrink-0">
+                                  <IconButton unstyled label="この行を削除する" onClick={() => removeDebitLine(idx)} className="text-destructive hover:text-destructive/80 shrink-0">
                                     <Trash2 className="size-3.5" />
-                                  </button>
+                                  </IconButton>
                                 )}
                               </div>
                             ) : null}
@@ -1222,9 +1333,9 @@ export default function JournalsPage() {
                               <div className="flex items-center gap-1">
                                 <AccountLookup accounts={accounts} value={cl.account} onChange={(v) => updateCreditLine(idx, "account", v)} inputRef={(el) => setGridRef(idx, 3, el)} onKeyDown={(e) => handleGridKeyDown(idx, 3, e)} associate={associate} />
                                 {creditLines.length > 1 && (
-                                  <button onClick={() => removeCreditLine(idx)} className="text-destructive hover:text-destructive/80 shrink-0">
+                                  <IconButton unstyled label="この行を削除する" onClick={() => removeCreditLine(idx)} className="text-destructive hover:text-destructive/80 shrink-0">
                                     <Trash2 className="size-3.5" />
-                                  </button>
+                                  </IconButton>
                                 )}
                               </div>
                             ) : null}
@@ -1282,22 +1393,20 @@ export default function JournalsPage() {
                     <tr className="border-t border-border/50">
                       <td className="py-2 px-1 border-r border-border" />
                       <td colSpan={2} className="py-2 px-1 border-r border-border text-center">
-                        <button
+                        <IconButton unstyled label="借方行を追加する"
                           onClick={addDebitLine}
                           className="inline-flex items-center justify-center size-7 rounded-full border-2 border-blue-400 dark:border-blue-600 text-info hover:bg-blue-50 dark:hover:bg-blue-950/30 transition-colors"
-                          title="借方行追加"
                         >
                           <Plus className="size-4" />
-                        </button>
+                        </IconButton>
                       </td>
                       <td colSpan={2} className="py-2 px-1 border-r border-border text-center">
-                        <button
+                        <IconButton unstyled label="貸方行を追加する"
                           onClick={addCreditLine}
                           className="inline-flex items-center justify-center size-7 rounded-full border-2 border-red-400 dark:border-red-600 text-destructive hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
-                          title="貸方行追加"
                         >
                           <Plus className="size-4" />
-                        </button>
+                        </IconButton>
                       </td>
                       <td />
                       <td />
@@ -1323,31 +1432,39 @@ export default function JournalsPage() {
               const wAcc = pickWithholdingAccount(accounts);
               if (!fee || creditLines.some((l) => l.account && wAcc && l.account === wAcc.id)) return null;
               const tax = withholdingOnFee(parseAmount(fee.amount));
-              const payIdx = creditLines.findIndex((l) => l.account && parseAmount(l.amount) > tax);
+              const debitTotal = debitLines.reduce((s, l) => s + parseAmount(l.amount), 0);
+              const plan = planWithholdingDeduction(
+                debitTotal,
+                creditLines.map((l) => ({ hasAccount: !!l.account, amount: parseAmount(l.amount) })),
+                tax,
+              );
               return (
                 <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-info/30 bg-info/10 px-3 py-2 text-sm text-info">
                   <span>
                     「{accountName(fee.account)}」を個人に払うときは、源泉徴収税 <b className="font-mono">{formatCurrency(tax)}</b>（10.21%。100万円を超える部分は20.42%）を差し引きます。
                   </span>
-                  {wAcc && payIdx >= 0 ? (
+                  {wAcc && plan ? (
                     <button
                       type="button"
                       onClick={() => {
                         setCreditLines((prev) => [
-                          ...prev.map((l, i) => (i === payIdx ? { ...l, amount: String(parseAmount(l.amount) - tax) } : l)),
+                          ...prev.map((l, i) => (i === plan.index ? { ...l, amount: String(plan.amount) } : l)),
                           { ...newLine(), account: wAcc.id, amount: String(tax) },
                         ]);
                         setMemos((prev) => (prev.length < creditLines.length + 1 ? [...prev, ""] : prev));
                       }}
                       className="rounded-md bg-info px-2.5 py-1 text-xs font-bold text-info-foreground hover:opacity-90"
                     >
-                      預り金として差し引く
+                      預り金として差し引く（{accountName(creditLines[plan.index].account)} {formatCurrency(plan.amount)}）
                     </button>
                   ) : (
-                    <span className="text-xs">（{wAcc ? "支払う側の行の金額を先に入れてください" : "勘定科目に「預り金」がありません"}）</span>
+                    <span className="text-xs">
+                      （{!wAcc ? "勘定科目に「預り金」がありません" : creditLines.some((l) => l.account) ? "借方の行（消費税の行も含めて）を先に入れてください" : "貸方に支払う科目（普通預金・現金など）を先に入れてください。金額は空でかまいません"}）
+                    </span>
                   )}
                 </div>
               );
+
             })()}
 
             <div className="flex items-center justify-end">

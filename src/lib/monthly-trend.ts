@@ -106,3 +106,68 @@ export function subtractSeries(a: TrendSeries, b: TrendSeries): TrendSeries {
 /** 当期・前期とも動きの無い系列か */
 export const isEmptySeries = (s: TrendSeries) =>
   s.months.every((v) => v === 0) && s.prevMonths.every((v) => v === 0);
+
+// ---------------------------------------------------------------------------
+// 表記（帳簿にマイナス表記は使わない。向きは「増」「減」「控除」などの言葉で示す）
+// ---------------------------------------------------------------------------
+
+/** 金額がないときの表記 */
+const NONE = "-";
+
+/** 3桁区切りの正の数（円未満は四捨五入） */
+const digits = (n: number) => Math.abs(Math.round(n)).toLocaleString("ja-JP");
+
+/**
+ * 金額の表記。科目の性質と逆向きの値（貸倒引当金のような差し引く科目、差引損益の損失など）は
+ * △ を付けず、正の数に言葉を添える。
+ * @param negativeLabel 逆向きのときに前に付ける言葉（差引損益なら「損失」）
+ */
+export function formatTrendAmount(n: number, negativeLabel = "控除"): string {
+  const v = Math.round(n);
+  if (v === 0) return NONE;
+  return v < 0 ? `${negativeLabel} ${digits(v)}` : digits(v);
+}
+
+/** 差額の表記。前と比べて増えたか減ったかを「増」「減」で示す（△35,780,000 ではなく「減 35,780,000」） */
+export function formatTrendDiff(n: number): string {
+  const v = Math.round(n);
+  if (v === 0) return NONE;
+  return `${v < 0 ? "減" : "増"} ${digits(v)}`;
+}
+
+/**
+ * 割合（%）の表記。
+ *   - 構成比が逆向きになるのは差し引く科目（や損失）なので、金額と同じ言葉を添える
+ *   - 前期比・前年同月比が逆向きになるのは、当期と前期で向きが入れ替わったとき（利益→損失など）で、
+ *     割合としての意味がない。マイナスの % を出すと誤解されるので「-」にする
+ */
+export function formatTrendRatio(
+  n: number | null,
+  kind: "composition" | "growth",
+  negativeLabel = "控除"
+): string {
+  if (n == null) return NONE;
+  const s = `${Math.abs(n).toFixed(1)}%`;
+  if (n >= 0 || s === "0.0%") return s;
+  return kind === "growth" ? NONE : `${negativeLabel} ${s}`;
+}
+
+/**
+ * 当期で数字が動いた最後の月（0始まり）。何も動いていなければ null。
+ * 月次推移表を開いたとき、その月が見える位置まで横にスクロールするのに使う。
+ *   - 損益（PL）… 発生額が0でない最後の月
+ *   - 残高（BS）… 月末残高が前の月から変わった最後の月。残高は先の月にも繰り越して
+ *     入っているので「0でない」では先の月まで動いたことになってしまう
+ *     （期首の月は前の月が無いので、残高があれば動いたものとみなす）
+ */
+export function latestActiveMonth(rows: TrendSeries[], mode: TrendMode): number | null {
+  let latest: number | null = null;
+  for (const r of rows) {
+    for (let i = 0; i < r.months.length; i++) {
+      const v = r.months[i];
+      const moved = mode === "pl" || i === 0 ? v !== 0 : v !== r.months[i - 1];
+      if (moved && (latest == null || i > latest)) latest = i;
+    }
+  }
+  return latest;
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { calcAllowance, writeOffLines, STATUTORY_RATES } from "@/lib/bad-debt";
+import { statutoryRateKeyForIndustry, calcAllowance, writeOffLines, STATUTORY_RATES } from "@/lib/bad-debt";
 
 describe("貸倒引当金", () => {
   it("法定繰入率（その他 6/1000）で限度額を出す。円未満は切り捨て", () => {
@@ -73,5 +73,16 @@ describe("貸倒れの仕訳", () => {
         expect(d).toBe(c);
       }
     }
+  });
+});
+
+describe("statutoryRateKeyForIndustry", () => {
+  it("卸売・小売・飲食は 10/1000 の区分、製造業は 8/1000、それ以外はその他", () => {
+    expect(statutoryRateKeyForIndustry("wholesale")).toBe("wholesale_retail");
+    expect(statutoryRateKeyForIndustry("retail")).toBe("wholesale_retail");
+    expect(statutoryRateKeyForIndustry("restaurant")).toBe("wholesale_retail");
+    expect(statutoryRateKeyForIndustry("manufacturing")).toBe("manufacturing");
+    expect(statutoryRateKeyForIndustry("construction")).toBe("other");
+    expect(statutoryRateKeyForIndustry(null)).toBe("other");
   });
 });

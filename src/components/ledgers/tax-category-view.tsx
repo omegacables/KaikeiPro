@@ -11,7 +11,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { Loader2, AlertTriangle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn, formatDate } from "@/lib/utils";
-import { formatYen } from "@/lib/wareki";
+import { yenParts } from "@/lib/wareki";
 import { TaxBadge } from "@/components/journal/tax-badge";
 import { getTaxCategoryBook, type TaxBookLineView } from "@/actions/ledger-books";
 import { summarizeByAccountAndCategory, type TaxBookRow, type AccountTaxRow } from "@/lib/tax-book";
@@ -19,6 +19,22 @@ import type { CsvSpec } from "@/components/ledgers/general-ledger-view";
 import { ConsumptionTaxTable } from "@/components/ledgers/consumption-tax-table";
 import { buildConsumptionTaxTable } from "@/lib/tax-summary-table";
 import { beginLoad, endLoad } from "@/lib/loading-bus";
+
+/**
+ * 金額のセル。帳簿にマイナス表記は使わないので、逆向きの金額（売上の科目の借方・仕入の科目の貸方。
+ * 返品・値引きや、固定資産の売却で売却益の科目を借方に書いた行など）は △ を付けず正の数で出し、
+ * 合計から「減らす分」だと言葉で添える。合計そのものは符号どおりに計算しているので数字は変わらない。
+ */
+function Yen({ n }: { n: number }) {
+  const { text, negative } = yenParts(n);
+  if (!negative) return <>{text}</>;
+  return (
+    <span className="whitespace-nowrap">
+      <span className="mr-1 rounded border border-border px-1 py-0.5 font-sans text-[10px] font-medium text-foreground/80">減らす分</span>
+      {text}
+    </span>
+  );
+}
 
 /** 一覧の絞り込み: すべて / 売上すべて / 仕入すべて / 税区分ひとつ */
 type Filter = "all" | "sales" | "purchase" | `sales:${string}` | `purchase:${string}`;
@@ -220,9 +236,9 @@ export function TaxCategoryView({
                         {r.name}
                       </td>
                       <td className="px-3 py-2 text-right text-muted-foreground">{r.count}</td>
-                      <td className="px-3 py-2 text-right font-mono">{formatYen(r.net)}</td>
-                      <td className="px-3 py-2 text-right font-mono">{r.tax ? formatYen(r.tax) : "-"}</td>
-                      <td className="px-3 py-2 text-right font-mono">{formatYen(r.gross)}</td>
+                      <td className="px-3 py-2 text-right font-mono"><Yen n={r.net} /></td>
+                      <td className="px-3 py-2 text-right font-mono">{r.tax ? <Yen n={r.tax} /> : "-"}</td>
+                      <td className="px-3 py-2 text-right font-mono"><Yen n={r.gross} /></td>
                     </tr>
                   );
                 })}
@@ -242,9 +258,9 @@ export function TaxCategoryView({
                 >
                   <td className="px-3 py-2">{s.label}合計</td>
                   <td className="px-3 py-2 text-right">{s.count}</td>
-                  <td className="px-3 py-2 text-right font-mono">{formatYen(s.net)}</td>
-                  <td className="px-3 py-2 text-right font-mono">{formatYen(s.tax)}</td>
-                  <td className="px-3 py-2 text-right font-mono">{formatYen(s.gross)}</td>
+                  <td className="px-3 py-2 text-right font-mono"><Yen n={s.net} /></td>
+                  <td className="px-3 py-2 text-right font-mono"><Yen n={s.tax} /></td>
+                  <td className="px-3 py-2 text-right font-mono"><Yen n={s.gross} /></td>
                 </tr>
               </tfoot>
             </table>
@@ -319,9 +335,9 @@ export function TaxCategoryView({
                     </Badge>
                   )}
                 </td>
-                <td className="px-2 py-1.5 text-right font-mono">{formatYen(l.net)}</td>
-                <td className="px-2 py-1.5 text-right font-mono">{l.tax ? formatYen(l.tax) : "-"}</td>
-                <td className="px-2 py-1.5 text-right font-mono">{formatYen(l.gross)}</td>
+                <td className="px-2 py-1.5 text-right font-mono"><Yen n={l.net} /></td>
+                <td className="px-2 py-1.5 text-right font-mono">{l.tax ? <Yen n={l.tax} /> : "-"}</td>
+                <td className="px-2 py-1.5 text-right font-mono"><Yen n={l.gross} /></td>
               </tr>
             ))}
             {lines.length === 0 && (
@@ -337,7 +353,7 @@ export function TaxCategoryView({
       </>
       )}
       <p className="text-[11px] text-muted-foreground">
-        消費税は仕訳ごとに、税込経理なら金額から取り出し、税抜経理（仮受消費税・仮払消費税を別に立てた仕訳）なら税抜金額×税率で出しています（消費税計算の画面と同じ方法）。要確認の仕訳は一覧には出しますが、合計には含めません。
+        消費税は仕訳ごとに、税込経理なら金額から取り出し、税抜経理（仮受消費税・仮払消費税を別に立てた仕訳）なら税抜金額×税率で出しています（消費税計算の画面と同じ方法）。要確認の仕訳は一覧には出しますが、合計には含めません。「減らす分」は、返品・値引きなど売上（仕入）とは逆向きに書いた金額で、合計から差し引いています。
       </p>
     </div>
   );
@@ -393,9 +409,9 @@ function AccountTaxTable({ rows }: { rows: AccountTaxRow[] }) {
                           <span className={cn(c.code === "none" && "text-warning")}>{c.codeName}</span>
                         </td>
                         <td className="px-3 py-1.5 text-right text-muted-foreground">{c.count}</td>
-                        <td className="px-3 py-1.5 text-right font-mono">{formatYen(c.net)}</td>
-                        <td className="px-3 py-1.5 text-right font-mono">{c.tax ? formatYen(c.tax) : "-"}</td>
-                        <td className="px-3 py-1.5 text-right font-mono">{formatYen(c.gross)}</td>
+                        <td className="px-3 py-1.5 text-right font-mono"><Yen n={c.net} /></td>
+                        <td className="px-3 py-1.5 text-right font-mono">{c.tax ? <Yen n={c.tax} /> : "-"}</td>
+                        <td className="px-3 py-1.5 text-right font-mono"><Yen n={c.gross} /></td>
                       </tr>
                     )).concat(
                       r.categories.length > 1
@@ -403,9 +419,9 @@ function AccountTaxTable({ rows }: { rows: AccountTaxRow[] }) {
                             <tr key={`${r.accountCode}-${r.accountName}-total`} className="border-b border-border bg-muted/10 font-bold">
                               <td className="px-3 py-1.5 text-right text-muted-foreground">科目計</td>
                               <td />
-                              <td className="px-3 py-1.5 text-right font-mono">{formatYen(r.net)}</td>
-                              <td className="px-3 py-1.5 text-right font-mono">{r.tax ? formatYen(r.tax) : "-"}</td>
-                              <td className="px-3 py-1.5 text-right font-mono">{formatYen(r.gross)}</td>
+                              <td className="px-3 py-1.5 text-right font-mono"><Yen n={r.net} /></td>
+                              <td className="px-3 py-1.5 text-right font-mono">{r.tax ? <Yen n={r.tax} /> : "-"}</td>
+                              <td className="px-3 py-1.5 text-right font-mono"><Yen n={r.gross} /></td>
                             </tr>,
                           ]
                         : []
@@ -415,9 +431,9 @@ function AccountTaxTable({ rows }: { rows: AccountTaxRow[] }) {
                     <td colSpan={3} className="px-3 py-2">
                       {s.label}の合計
                     </td>
-                    <td className="px-3 py-2 text-right font-mono">{formatYen(s.rows.reduce((a, r) => a + r.net, 0))}</td>
-                    <td className="px-3 py-2 text-right font-mono">{formatYen(s.rows.reduce((a, r) => a + r.tax, 0))}</td>
-                    <td className="px-3 py-2 text-right font-mono">{formatYen(s.rows.reduce((a, r) => a + r.gross, 0))}</td>
+                    <td className="px-3 py-2 text-right font-mono"><Yen n={s.rows.reduce((a, r) => a + r.net, 0)} /></td>
+                    <td className="px-3 py-2 text-right font-mono"><Yen n={s.rows.reduce((a, r) => a + r.tax, 0)} /></td>
+                    <td className="px-3 py-2 text-right font-mono"><Yen n={s.rows.reduce((a, r) => a + r.gross, 0)} /></td>
                   </tr>
                 </Fragment>
               )

@@ -115,6 +115,8 @@ export async function postSettlement(clientId: string, kind: SettlementKind, per
       description: DESCRIPTION[kind](period),
       status: "confirmed",
       source: "manual",
+      // 仕訳帳で「税金」の精算から作ったと分かるように（src/lib/journal-source.ts）
+      metadata: { origin: "tax" },
       created_by: user.id,
     })
     .select("id")

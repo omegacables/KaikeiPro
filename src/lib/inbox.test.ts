@@ -92,6 +92,33 @@ describe("reviewQuestionFor", () => {
     const q = reviewQuestionFor({ ...base, ocr: { amount_total: 1000, confidence: 0.9 }, journal: journal({ needsReview: true, question: "私用ですか？" }) });
     expect(q).toMatchObject({ reason: "low_confidence", question: "私用ですか？" });
   });
+  it("源泉徴収のある請求書（差引請求額＋源泉税＝借方合計）は、金額が合っているとみなし、科目も聞かない", () => {
+    const p2 = journal({
+      needsReview: true,
+      description: "見本 花子 チラシ デザイン",
+      lines: [
+        { accountName: "広告宣伝費", debit: 100000, credit: 0, entertainmentKind: null, attendees: null },
+        { accountName: "仮払消費税", debit: 10000, credit: 0, entertainmentKind: null, attendees: null },
+        { accountName: "預り金（源泉所得税）", debit: 0, credit: 10210, entertainmentKind: null, attendees: null },
+        { accountName: "未払金", debit: 0, credit: 99790, entertainmentKind: null, attendees: null },
+      ],
+    });
+    const q = reviewQuestionFor({ ...base, ocr: { amount_total: 99790, withholding_tax: 10210, confidence: 0.9 }, journal: p2 });
+    expect(q?.reason).toBe("low_confidence");
+    expect(q?.question).not.toContain("科目で合って");
+    expect(q?.question).toContain("何のための支払い");
+  });
+  it("金額が書類と合わない要確認は、科目でなく書類の合計を聞く", () => {
+    const q = reviewQuestionFor({ ...base, ocr: { amount_total: 1200, confidence: 0.9 }, journal: journal({ needsReview: true }) });
+    expect(q?.title).toBe("金額の確認");
+    expect(q?.question).toContain("1,200円");
+    expect(q?.question).toContain("1,000円");
+  });
+  it("源泉徴収の差し忘れは「差し引きますか」と判断を求めず、直すボタンだけ出す", () => {
+    const q = reviewQuestionFor({ ...base, ocr: { amount_total: 110000, withholding_tax: 10210, confidence: 0.9 }, journal: journal() });
+    expect(q?.question).not.toContain("しますか");
+    expect(q?.options).toEqual(["差し引いて直してください"]);
+  });
   it("見積書など仕訳の無い書類は知らせる", () => {
     const q = reviewQuestionFor({ ...base, ocr: { amount_total: 50000, document_type: "estimate", confidence: 0.9 }, journal: null });
     expect(q?.reason).toBe("unknown_document");
