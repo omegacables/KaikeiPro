@@ -209,6 +209,10 @@ export async function deleteReceipts(ids: string[]): Promise<void> {
   // 関連コメントを削除
   await admin.from("comments").delete().in("receipt_id", ids);
 
+  // まだ答えていない要確認（AIの取込箱）も消す。証憑を消すと要確認の証憑のつながりだけが外れ、
+  // 写真の無い「読み取れませんでした」が要確認ボックスに残ってしまうため（答え済みのものは記録として残す）
+  await admin.from("ai_inbox_items").delete().in("receipt_id", ids).eq("status", "open");
+
   // 画像パスを取得
   const { data: receipts } = await admin
     .from("receipts")

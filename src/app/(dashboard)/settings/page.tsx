@@ -301,6 +301,14 @@ export default function SettingsPage() {
     }
   }, [isClient]);
 
+  // 「機能を探す」などから ?tab=security のように直接開けるようにする（その人の画面にあるタブだけ）
+  useEffect(() => {
+    const t = new URLSearchParams(window.location.search).get("tab");
+    if (t && tabs.some((x) => x.key === t)) setActiveTab(t);
+    // 役割が分かってタブの種類が決まったときに一度だけ
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isClient]);
+
 
   // Client account data (for client role)
   const [clientData, setClientData] = useState({

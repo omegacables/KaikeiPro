@@ -6,6 +6,7 @@
  * 探す対象と言葉の一覧は src/lib/feature-search.ts。
  */
 
+import { useAuth } from "@/components/providers/auth-provider";
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Search } from "lucide-react";
@@ -14,6 +15,7 @@ import { loadClients } from "@/lib/client-cache";
 import { searchFeatures, featureHref, type Feature } from "@/lib/feature-search";
 
 export function FeatureSearch() {
+  const { user } = useAuth();
   const pathname = usePathname();
   const router = useRouter();
   const clientId = pathname.match(/^\/clients\/([^/]+)/)?.[1] ?? null;
@@ -47,7 +49,7 @@ export function FeatureSearch() {
     }
   }, [open]);
 
-  const results = searchFeatures(query, { entityType, inClient: !!clientId });
+  const results = searchFeatures(query, { entityType, inClient: !!clientId, role: user?.role ?? null });
 
   const go = (f: Feature) => {
     const href = featureHref(f, clientId);

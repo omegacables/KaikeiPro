@@ -1,7 +1,7 @@
 /**
  * 画面・機能を言葉で探す（ヘッダーの「機能を探す」）。純粋関数。
  * メニューの項目と、画面の中のタブ（総勘定元帳・消費税集計表など）を、名前・読み・言い換えの言葉で探す。
- * ひらがな・カタカナ・ローマ字（頭から）でも当てる。
+ * ひらがな・カタカナ・ローマ字でも当てる（ローマ字は3文字からなら名前の途中でも）。
  */
 
 import { hiraganaToRomaji } from "@/lib/account-reading";
@@ -18,6 +18,8 @@ export type Feature = {
   keywords?: string[];
   /** 個人事業主だけ／法人だけの画面 */
   only?: "individual" | "corporation";
+  /** 見られる人が限られる画面（事務所の人だけ・顧問先の人だけ・システム管理者だけ） */
+  audience?: "staff" | "client" | "super_admin";
 };
 
 const D = "日常業務";
@@ -37,11 +39,20 @@ export const FEATURES: Feature[] = [
   { label: "入金消込", reading: "にゅうきんけしこみ", path: "/payments", where: D, keywords: ["入金", "消込", "売掛金の回収", "未入金"] },
   { label: "カード取引", reading: "かーどとりひき", path: "/card-transactions", where: D, keywords: ["クレジットカード", "カード", "引き落とし"] },
 
+  // 画面そのもの（中のタブをまとめた入口）
+  { label: "帳簿閲覧", reading: "ちょうぼえつらん", path: "/ledgers", where: B, keywords: ["帳簿", "元帳", "出納帳", "台帳"] },
+  { label: "試算表・財務諸表", reading: "しさんひょうざいむしょひょう", path: "/statements", where: B, keywords: ["財務諸表", "決算書", "レポート"] },
+  { label: "消費税の集計", reading: "しょうひぜいのしゅうけい", path: "/tax-summary", where: B, keywords: ["消費税", "税区分"] },
+
   { label: "仕訳帳", reading: "しわけちょう", path: "/ledgers?tab=journal", where: `${B} ＞ 帳簿閲覧`, keywords: ["帳簿", "仕訳一覧", "仕訳の修正"] },
   { label: "総勘定元帳", reading: "そうかんじょうもとちょう", path: "/ledgers?tab=general", where: `${B} ＞ 帳簿閲覧`, keywords: ["元帳", "内訳", "相手先別", "税率別", "月計", "残高"] },
   { label: "補助元帳", reading: "ほじょもとちょう", path: "/ledgers?tab=subledger", where: `${B} ＞ 帳簿閲覧`, keywords: ["補助科目", "取引先別"] },
   { label: "売掛帳", reading: "うりかけちょう", path: "/ledgers?tab=receivable", where: `${B} ＞ 帳簿閲覧`, keywords: ["売掛金", "エージング", "回収", "得意先"] },
   { label: "買掛帳", reading: "かいかけちょう", path: "/ledgers?tab=payable", where: `${B} ＞ 帳簿閲覧`, keywords: ["買掛金", "仕入先", "支払"] },
+  { label: "固定資産台帳", reading: "こていしさんだいちょう", path: "/ledgers?tab=assets", where: `${B} ＞ 帳簿閲覧`, keywords: ["固定資産", "減価償却", "台帳"] },
+  // よく呼ばれる帳簿の名前（総勘定元帳のその科目で開く）
+  { label: "現金出納帳", reading: "げんきんすいとうちょう", path: "/ledgers?tab=cash", where: `${B} ＞ 帳簿閲覧 ＞ 総勘定元帳`, keywords: ["現金", "出納帳", "小口現金"] },
+  { label: "預金出納帳", reading: "よきんすいとうちょう", path: "/ledgers?tab=deposit", where: `${B} ＞ 帳簿閲覧 ＞ 総勘定元帳`, keywords: ["預金", "普通預金", "通帳", "出納帳"] },
   { label: "合計残高試算表", reading: "ごうけいざんだかしさんひょう", path: "/statements?tab=trial_balance", where: `${B} ＞ 試算表・財務諸表`, keywords: ["試算表", "残高試算表"] },
   { label: "貸借対照表", reading: "たいしゃくたいしょうひょう", path: "/statements?tab=bs", where: `${B} ＞ 試算表・財務諸表`, keywords: ["BS", "B/S", "バランスシート", "資産", "負債"] },
   { label: "損益計算書", reading: "そんえきけいさんしょ", path: "/statements?tab=pl", where: `${B} ＞ 試算表・財務諸表`, keywords: ["PL", "P/L", "利益", "売上", "経費"] },
@@ -69,6 +80,8 @@ export const FEATURES: Feature[] = [
   { label: "勘定科目管理", reading: "かんじょうかもくかんり", path: "/accounts", where: M, keywords: ["勘定科目", "科目", "補助科目", "読み", "科目追加"] },
   { label: "仕訳学習", reading: "しわけがくしゅう", path: "/learned-rules", where: M, keywords: ["学習", "ルール", "自動仕訳", "AI"] },
   { label: "私的利用の按分", reading: "してきりようのあんぶん", path: "/allocations", where: M, keywords: ["按分", "家事按分", "役員の私的利用", "家事関連費"] },
+  { label: "設定", reading: "せってい", path: "/settings", where: M, keywords: ["会社の設定"] },
+  { label: "基本情報", reading: "きほんじょうほう", path: "/settings?tab=basic", where: `${M} ＞ 設定`, keywords: ["会社名", "住所", "代表者", "電話番号", "インボイス登録番号", "資本金", "法人番号"] },
   { label: "決算月の設定", reading: "けっさんづきのせってい", path: "/settings?tab=fiscal", where: `${M} ＞ 設定`, keywords: ["決算月", "事業年度", "決算月の変更"] },
   { label: "消費税の設定", reading: "しょうひぜいのせってい", path: "/settings?tab=tax", where: `${M} ＞ 設定`, keywords: ["課税事業者", "免税事業者", "本則課税", "簡易課税", "税率別内訳"] },
   { label: "交際費・業種の設定", reading: "こうさいひぎょうしゅのせってい", path: "/settings?tab=entertainment", where: `${M} ＞ 設定`, keywords: ["交際費", "接待交際費", "会議費", "1人当たり", "1万円", "業種", "接待飲食費", "別表十五", "損金不算入"] },
@@ -77,12 +90,27 @@ export const FEATURES: Feature[] = [
   { label: "会社書類", reading: "かいしゃしょるい", path: "/settings?tab=company_documents", where: `${M} ＞ 設定`, keywords: ["定款", "登記簿", "議事録", "許認可"] },
   { label: "メンバー・権限", reading: "めんばーけんげん", path: "/settings?tab=members", where: `${M} ＞ 設定`, keywords: ["メンバー", "権限", "閲覧専用", "招待", "ユーザー"] },
   { label: "AIの利用", reading: "えーあいのりよう", path: "/settings?tab=ai", where: `${M} ＞ 設定`, keywords: ["AI", "AIに渡す", "個人情報", "Gemini"] },
+  { label: "外部連携（APIキー）", reading: "がいぶれんけいえーぴーあいきー", path: "/settings?tab=api_keys", where: `${M} ＞ 設定`, keywords: ["APIキー", "API", "連携", "キーの発行"] },
   { label: "監査ログ", reading: "かんさろぐ", path: "/settings?tab=audit", where: `${M} ＞ 設定`, keywords: ["ログ", "変更履歴", "操作履歴"] },
 
   { label: "ダッシュボード", reading: "だっしゅぼーど", path: "~/dashboard", where: "全体", keywords: ["ホーム", "トップ"] },
   { label: "顧問先一覧", reading: "こもんさきいちらん", path: "~/clients", where: "全体", keywords: ["顧問先", "クライアント", "会社一覧"] },
-  { label: "マイアカウント", reading: "まいあかうんと", path: "~/settings", where: "全体", keywords: ["アカウント", "パスワード", "プロフィール"] },
+  { label: "マイアカウント", reading: "まいあかうんと", path: "~/settings", where: "全体", keywords: ["アカウント", "パスワード", "プロフィール", "アイコン"] },
+  { label: "事務所情報", reading: "じむしょじょうほう", path: "~/settings?tab=firm", where: "マイアカウント", audience: "staff", keywords: ["事務所", "事務所名", "税理士事務所"] },
+  { label: "メンバー管理", reading: "めんばーかんり", path: "~/settings?tab=members", where: "マイアカウント", audience: "staff", keywords: ["スタッフ", "招待", "メンバー"] },
+  { label: "アカウント設定", reading: "あかうんとせってい", path: "~/settings?tab=account", where: "マイアカウント", audience: "client", keywords: ["会社情報"] },
+  { label: "外部連携（口座・カード）", reading: "がいぶれんけいこうざかーど", path: "~/settings?tab=integrations", where: "マイアカウント", keywords: ["登録口座", "登録クレジットカード", "口座追加", "カード追加", "Raqto"] },
+  { label: "セキュリティ", reading: "せきゅりてぃ", path: "~/settings?tab=security", where: "マイアカウント", keywords: ["パスワード変更", "二要素認証"] },
+  { label: "税理士事務所管理", reading: "ぜいりしじむしょかんり", path: "~/firms", where: "全体", audience: "super_admin", keywords: ["事務所の追加", "事務所アカウント"] },
 ];
+
+/** その役割の人が見られる画面か（役割が分からないときは出しておく） */
+function canSee(audience: NonNullable<Feature["audience"]>, role: string | null | undefined): boolean {
+  if (!role) return true;
+  if (audience === "super_admin") return role === "super_admin";
+  if (audience === "client") return role === "client";
+  return role !== "client";
+}
 
 /** 全角半角・カタカナひらがな・大文字小文字・空白の違いを無視 */
 function norm(v: string): string {
@@ -98,13 +126,23 @@ function norm(v: string): string {
  * entityType を渡すと、その顧問先に無い画面（個人事業主の法人税申告書など）は出さない。
  * inClient が false（顧問先を選んでいない）なら、全体の画面だけ出す。
  */
-export function searchFeatures(query: string, opt: { entityType?: "individual" | "corporation" | null; inClient: boolean; limit?: number }): Feature[] {
+export function searchFeatures(
+  query: string,
+  opt: {
+    entityType?: "individual" | "corporation" | null;
+    inClient: boolean;
+    limit?: number;
+    /** ログインしている人の役割。見られない画面（顧問先の人に事務所の画面など）は出さない */
+    role?: string | null;
+  }
+): Feature[] {
   const q = norm(query);
   if (!q) return [];
   const ascii = /^[a-z0-9]+$/.test(q);
   const scored: { f: Feature; score: number }[] = [];
   for (const f of FEATURES) {
     if (f.only && opt.entityType && f.only !== opt.entityType) continue;
+    if (f.audience && !canSee(f.audience, opt.role)) continue;
     if (!opt.inClient && !f.path.startsWith("~")) continue;
     const label = norm(f.label);
     const reading = norm(f.reading);
@@ -112,6 +150,8 @@ export function searchFeatures(query: string, opt: { entityType?: "individual" |
     if (label.startsWith(q) || reading.startsWith(q)) score = 100;
     else if (label.includes(q) || reading.includes(q)) score = 60;
     else if (ascii && hiraganaToRomaji(f.reading).startsWith(q)) score = 50;
+    // ローマ字は名前の途中でも当てる（「suitou」→ 現金出納帳）。短いと何にでも当たるので3文字から
+    else if (ascii && q.length >= 3 && hiraganaToRomaji(f.reading).includes(q)) score = 30;
     else if ((f.keywords ?? []).some((k) => norm(k).startsWith(q))) score = 40;
     else if ((f.keywords ?? []).some((k) => norm(k).includes(q))) score = 20;
     if (score) scored.push({ f, score: score - label.length / 100 });
