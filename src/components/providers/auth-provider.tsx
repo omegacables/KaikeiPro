@@ -8,8 +8,20 @@ import {
   type ReactNode,
 } from "react";
 import { createBrowserClient } from "@/lib/supabase-browser";
-import { setCurrentUserId } from "@/lib/scoped-storage";
+import { setCurrentUserId, scopedGetItem, scopedSetItem } from "@/lib/scoped-storage";
 import type { User } from "@supabase/supabase-js";
+
+/** 複数の会社に入っている顧問先ユーザーが、最後に選んだ会社を覚えておく鍵 */
+const ACTIVE_COMPANY_KEY = "active_company";
+
+/**
+ * 顧問先ユーザーの会社を切り替える。どの画面も user.clientId を見て動くので、
+ * 覚えてから読み直し、ログイン時と同じ手順で会社を決め直す。
+ */
+export function switchCompany(userId: string, clientId: string) {
+  scopedSetItem(userId, ACTIVE_COMPANY_KEY, clientId);
+  window.location.assign(`/clients/${clientId}`);
+}
 
 interface AuthUser {
   id: string;
@@ -93,16 +105,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       // Check client_users (portal user)
-      // 複数の顧問先に登録されているユーザーでも解決できるよう、最初の1件を採用する
+      // 1人が複数の会社に入っていることがある（同じ社長が2社を経営しているなど）。
+      // 開いている画面の会社 → 前に切り替えた会社 → 最初に登録した会社 の順で決める。
       // （maybeSingle() は複数行でエラーになり、ロール未付与＝ポータル利用不可になっていた）
-      const { data: clientUser } = await supabase
+      const { data: clientRows } = await supabase
         .from("client_users")
         .select("name, client_id")
         .eq("user_id", authUser.id)
         .eq("is_active", true)
-        .order("created_at", { ascending: true })
-        .limit(1)
-        .maybeSingle();
+        .order("created_at", { ascending: true });
+
+      const rows = clientRows ?? [];
+      const urlClientId =
+        typeof window !== "undefined"
+          ? window.location.pathname.match(/^\/clients\/([^/]+)/)?.[1]
+          : undefined;
+      const savedClientId = scopedGetItem(authUser.id, ACTIVE_COMPANY_KEY);
+      const clientUser =
+        rows.find((r) => r.client_id === urlClientId) ??
+        rows.find((r) => r.client_id === savedClientId) ??
+        rows[0];
 
       if (clientUser) {
         setUser({

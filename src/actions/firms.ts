@@ -249,7 +249,10 @@ export async function isSelfServiceFirm(): Promise<boolean> {
     .select("client_id")
     .eq("user_id", user.id)
     .eq("is_active", true)
-    .single();
+    // 2社以上に入っている人もいるので、最初の1件で判定する（single() は複数行でエラー）
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
 
   if (clientUser) {
     // client の firm_id が NULL ならセルフサービス
