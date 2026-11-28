@@ -36,7 +36,7 @@ import {
   Repeat,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useAuth } from "@/components/providers/auth-provider";
+import { useAuth, switchCompany } from "@/components/providers/auth-provider";
 import { scopedGetItem, scopedSetItem } from "@/lib/scoped-storage";
 import { loadClients } from "@/lib/client-cache";
 import { useMobileNav } from "@/components/layout/mobile-nav";
@@ -385,8 +385,54 @@ export function Sidebar() {
               </Link>
             </>
           ) : isClient && user.clientId ? (
-            /* Client user: show business menu directly (no dropdown) */
+            /* Client user: show business menu directly.
+               2社以上に入っている人だけ、会社の切り替えを出す */
             <>
+              {clients.length > 1 && (
+                <div className="relative px-1 mt-4">
+                  <button
+                    onClick={() => setDropdownOpen(!dropdownOpen)}
+                    title="会社を切り替える"
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-purple/30 border border-primary-light/40 text-cream text-sm hover:bg-slate-purple/50 transition-colors cursor-pointer"
+                  >
+                    <Building2 className="size-4 shrink-0 text-primary-light" />
+                    <span className="flex-1 min-w-0 text-left">
+                      <span className="block text-[10px] text-sage leading-tight">
+                        選択中の会社
+                      </span>
+                      <span className="block font-semibold break-words leading-snug [word-break:auto-phrase]">
+                        {clients.find((c) => c.id === user.clientId)?.name ?? "会社を選択"}
+                      </span>
+                    </span>
+                    <ChevronDown className={cn("size-4 shrink-0 transition-transform", dropdownOpen && "rotate-180")} />
+                  </button>
+
+                  {dropdownOpen && (
+                    <div className="absolute left-1 right-1 top-full mt-1 z-50 bg-sidebar-bg border border-slate-purple/50 rounded-lg shadow-lg max-h-56 overflow-y-auto">
+                      <p className="px-3 py-2 text-[10px] font-bold text-sage border-b border-slate-purple/40">
+                        会社を切り替える
+                      </p>
+                      {clients.map((c) => (
+                        <button
+                          key={c.id}
+                          onClick={() => {
+                            setDropdownOpen(false);
+                            if (c.id !== user.clientId) switchCompany(user.id, c.id);
+                          }}
+                          className={cn(
+                            "w-full text-left px-3 py-2 text-sm transition-colors cursor-pointer",
+                            c.id === user.clientId
+                              ? "bg-primary-light/20 text-cream font-semibold"
+                              : "text-sage hover:bg-slate-purple/50 hover:text-cream"
+                          )}
+                        >
+                          {c.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="mt-4 mb-2 px-3">
                 <p className="text-white text-[10px] font-bold uppercase tracking-widest">
                   業務メニュー
