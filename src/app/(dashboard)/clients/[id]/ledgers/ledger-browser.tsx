@@ -33,7 +33,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { cn, formatCurrency, formatDate } from "@/lib/utils";
 import { downloadCSV, printPage } from "@/lib/export";
-import { getJournalLedger, getLatestJournalDate, type JournalLedgerRow } from "@/actions/ledgers";
+import { getJournalLedger, getLatestJournalDate, getJournalStateDateRange, type JournalLedgerRow } from "@/actions/ledgers";
 import { getSubAccounts, type SubAccount } from "@/actions/sub-accounts";
 import { JournalEntryPanel } from "@/components/journal/journal-entry-panel";
 import { TaxBadge } from "@/components/journal/tax-badge";
@@ -143,7 +143,7 @@ function JournalLedgerTable({ data, onRowClick, onReceiptClick, onDelete, select
         <AlertTriangle className="size-4 text-warning shrink-0 mt-0.5" />
         <span>
           「要確認」の仕訳が{reviewCount}件あります。まだ合計や試算表には入っていません。
-          行を押して内容を確かめ、「修正する」→「保存する」を押すと要確認が外れます。
+          行を押して内容を確かめ、合っていれば「この内容で確定」を、直すときは「修正する」→「保存する」を押すと要確認が外れます。
         </span>
       </div>
     )}
@@ -659,6 +659,9 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
   const [fiscalYear, setFiscalYear] = useState("");
   const [accountFilter, setAccountFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
+  // 仕訳の状態で絞り込む（要確認だけ・下書きだけ）。ダッシュボード・試算表の「要確認の仕訳」からは ?filter=review で来る
+  const paramFilter = searchParams.get("filter");
+  const [stateFilter, setStateFilter] = useState<"all" | "review" | "draft">(paramFilter === "review" || paramFilter === "draft" ? paramFilter : "all");
   const [sortOrder, setSortOrder] = useState<"created_asc" | "created_desc" | "date_asc" | "date_desc">("date_asc");
   const fiscalYearRef = useRef<HTMLSelectElement | null>(null);
 
@@ -722,7 +725,17 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
     const entry = searchParams.get("entry");
     const date = searchParams.get("date");
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) showMonthOf(date);
-    else {
+    else if (paramFilter === "review" || paramFilter === "draft") {
+      // 「要確認だけ」で来たときは、今月に限らず、要確認の仕訳がある期間をまとめて出す
+      getJournalStateDateRange(id, paramFilter)
+        .then((range) => {
+          if (!range) return;
+          setDateFrom(range.from);
+          setDateTo(range.to);
+          setPeriodMode("custom");
+        })
+        .catch(() => {});
+    } else {
       // 今月にまだ仕訳が無ければ、仕訳のある最新の月を出す（空の表から探しに行かなくてよいように）
       getLatestJournalDate(id, defaultTo)
         .then((latest) => {
@@ -925,6 +938,9 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
         data = data.filter((r) => journalUsesAccount(r, filterName));
       }
     }
+    // 状態フィルター（要確認だけ・下書きだけ）
+    if (stateFilter === "review") data = data.filter((r) => r.needsReview);
+    else if (stateFilter === "draft") data = data.filter((r) => r.isDraft);
     // 摘要フィルター
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
@@ -946,7 +962,7 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
       }
     });
     return data;
-  }, [journalData, accountFilter, accountOptions, searchQuery, sortOrder]);
+  }, [journalData, accountFilter, accountOptions, searchQuery, stateFilter, sortOrder]);
 
   // 他の会計ソフトへ取り込む用: 明細を1行ずつ（同じ伝票番号の行が1本の仕訳）
   function handleLineCSVExport() {
@@ -1162,6 +1178,21 @@ export function LedgerBrowser({ mode = "books" }: { mode?: "books" | "tax" }) {
                       ))}
                     </datalist>
                   </div>
+                </div>
+              )}
+              {activeTab === "journal" && (
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="ledger-state-filter" className="text-xs text-muted-foreground font-bold">状態</label>
+                  <select
+                    id="ledger-state-filter"
+                    value={stateFilter}
+                    onChange={(e) => setStateFilter(e.target.value as typeof stateFilter)}
+                    className="px-3 py-1.5 rounded-lg border border-border bg-card text-foreground text-sm"
+                  >
+                    <option value="all">すべて</option>
+                    <option value="review">要確認だけ</option>
+                    <option value="draft">下書きだけ</option>
+                  </select>
                 </div>
               )}
               <div className="flex flex-col gap-1">

@@ -9,6 +9,7 @@ import {
   taxFromGross,
   taxCategoryInfo,
   TAX_CATEGORY_LIST,
+  alignTransitionTaxCategory,
 } from "./tax-category";
 
 describe("税率の持ち方を揃える", () => {
@@ -182,5 +183,29 @@ describe("固定資産の科目の税区分", () => {
     expect(defaultTaxCategory("assets", "器具備品")).toBeNull();
     expect(taxCategoryOnAccountChange(null, "assets", "車両運搬具", "debit")).toBe("purchase_10");
     expect(defaultTaxCategory("expenses", "消耗品費", "credit")).toBe("purchase_10");
+  });
+});
+
+describe("経過措置の割合を取引の日に合わせる", () => {
+  it("2026-09-30 までは 80%、2026-10-01 からは 70%", () => {
+    expect(alignTransitionTaxCategory("purchase_10_trans_80", "2026-09-30")).toBe("purchase_10_trans_80");
+    expect(alignTransitionTaxCategory("purchase_10_trans_80", "2026-10-01")).toBe("purchase_10_trans_70");
+    expect(alignTransitionTaxCategory("purchase_08_trans_80", "2026-11-29")).toBe("purchase_08_trans_70");
+  });
+  it("AIが新しい割合を古い日付に付けていても、日付の割合に戻す", () => {
+    expect(alignTransitionTaxCategory("purchase_10_trans_70", "2026-08-15")).toBe("purchase_10_trans_80");
+    expect(alignTransitionTaxCategory("purchase_10_trans_80", "2028-10-01")).toBe("purchase_10_trans_50");
+    expect(alignTransitionTaxCategory("purchase_08_trans_50", "2030-10-01")).toBe("purchase_08_trans_30");
+  });
+  it("経過措置でない区分・空は変えない", () => {
+    expect(alignTransitionTaxCategory("purchase_10", "2026-11-29")).toBe("purchase_10");
+    expect(alignTransitionTaxCategory("sales_10", "2026-11-29")).toBe("sales_10");
+    expect(alignTransitionTaxCategory(null, "2026-11-29")).toBeNull();
+    expect(alignTransitionTaxCategory(undefined, "2026-11-29")).toBeUndefined();
+  });
+  it("日付が分からないとき・経過措置の期間を過ぎた日は変えない", () => {
+    expect(alignTransitionTaxCategory("purchase_10_trans_80", null)).toBe("purchase_10_trans_80");
+    expect(alignTransitionTaxCategory("purchase_10_trans_80", "R8.11.29")).toBe("purchase_10_trans_80");
+    expect(alignTransitionTaxCategory("purchase_10_trans_30", "2031-10-01")).toBe("purchase_10_trans_30");
   });
 });

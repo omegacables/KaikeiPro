@@ -437,6 +437,25 @@ export async function getJournalEntriesForReceipt(receiptId: string): Promise<Re
  * 仕訳帳を開いたとき、今月に仕訳がまだ無ければ、仕訳のある最新の月を出すのに使う
  * （今月の空の表から始まると、月末に入力した3月の仕訳などを探しに行く必要があった）。
  */
+/**
+ * 要確認（review）または下書き（draft）の仕訳がある日付の範囲。1件も無ければ null。
+ * 仕訳帳を「要確認だけ」で開くとき（ダッシュボード・試算表の知らせから）、今月に限らずその期間を表示するために使う。
+ */
+export async function getJournalStateDateRange(clientId: string, state: "review" | "draft"): Promise<{ from: string; to: string } | null> {
+  await assertClientAccess(clientId);
+  const admin = createAdminSupabaseClient();
+  const edge = async (ascending: boolean) => {
+    const q = admin.from("journal_entries").select("entry_date").eq("client_id", clientId);
+    const { data, error } = await (state === "review" ? q.eq("needs_review", true) : q.eq("status", "draft"))
+      .order("entry_date", { ascending })
+      .limit(1);
+    if (error) throw new Error(error.message);
+    return (data?.[0]?.entry_date as string | undefined) ?? null;
+  };
+  const [from, to] = await Promise.all([edge(true), edge(false)]);
+  return from && to ? { from, to } : null;
+}
+
 export async function getLatestJournalDate(clientId: string, onOrBefore: string): Promise<string | null> {
   await assertClientAccess(clientId);
   const admin = createAdminSupabaseClient();

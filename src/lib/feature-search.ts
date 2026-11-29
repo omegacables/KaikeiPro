@@ -99,7 +99,8 @@ export const FEATURES: Feature[] = [
   { label: "事務所情報", reading: "じむしょじょうほう", path: "~/settings?tab=firm", where: "マイアカウント", audience: "staff", keywords: ["事務所", "事務所名", "税理士事務所"] },
   { label: "メンバー管理", reading: "めんばーかんり", path: "~/settings?tab=members", where: "マイアカウント", audience: "staff", keywords: ["スタッフ", "招待", "メンバー"] },
   { label: "アカウント設定", reading: "あかうんとせってい", path: "~/settings?tab=account", where: "マイアカウント", audience: "client", keywords: ["会社情報"] },
-  { label: "外部連携（口座・カード）", reading: "がいぶれんけいこうざかーど", path: "~/settings?tab=integrations", where: "マイアカウント", keywords: ["登録口座", "登録クレジットカード", "口座追加", "カード追加", "Raqto"] },
+  // 口座・カードの連携の欄は画面で出していない（settings/page.tsx の「一旦非表示」）。出すようにしたら、ここの言葉も戻す
+  { label: "外部連携", reading: "がいぶれんけい", path: "~/settings?tab=integrations", where: "マイアカウント", keywords: ["Raqto", "Raqto連携", "連携"] },
   { label: "セキュリティ", reading: "せきゅりてぃ", path: "~/settings?tab=security", where: "マイアカウント", keywords: ["パスワード変更", "二要素認証"] },
   { label: "税理士事務所管理", reading: "ぜいりしじむしょかんり", path: "~/firms", where: "全体", audience: "super_admin", keywords: ["事務所の追加", "事務所アカウント"] },
 ];

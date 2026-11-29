@@ -5,8 +5,9 @@ import {
   createServerSupabaseClient,
   createAdminSupabaseClient,
 } from "@/lib/supabase";
+import { resolveClientIdForRecord } from "@/lib/authz";
 import { lookupLearnedRules, recordLearnedRule } from "./learned-rules";
-import { TAX_CATEGORY_LIST, sanitizeTaxCategory } from "@/lib/tax-category";
+import { TAX_CATEGORY_LIST, sanitizeTaxCategory, alignTransitionTaxCategory } from "@/lib/tax-category";
 import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { loadEntertainmentContext } from "@/lib/entertainment-db";
 import { isEntertainmentAccount, isEntertainmentKind } from "@/lib/entertainment";
@@ -37,7 +38,8 @@ export async function generateJournalSuggestion(
   memo?: string | null
 ): Promise<AiJournalSuggestion> {
   console.log(`[ai-journal] generateJournalSuggestion開始: ${receiptId}, memo=${memo ? "あり" : "なし"}`);
-  // fire-and-forget で呼ばれるためリクエストコンテキスト不要の admin client を使用
+  // 所有権チェック（IDOR対策）: 呼び出し者がこの証憑にアクセスできることを確認（下は admin client で読むため）
+  await resolveClientIdForRecord("receipts", receiptId);
   const supabase = createAdminSupabaseClient();
 
   // 1. レシート取得
@@ -124,6 +126,12 @@ export async function generateJournalSuggestion(
     memo ? `\n- 利用者のメモ: ${memo}` : "",
   ].join("");
 
+  // 経過措置の割合は取引の日で決まる（2026-10-01 から 70%）。その日の区分を名指しして、AIに選ばせない
+  const transitionCode10 = alignTransitionTaxCategory("purchase_10_trans_80", ocrResult.date);
+  const transitionHint = ocrResult.date
+    ? `（この取引の日付 ${ocrResult.date} では、10% は ${transitionCode10}、軽減8% は ${alignTransitionTaxCategory("purchase_08_trans_80", ocrResult.date)}。ほかの割合の経過措置の区分は使わない）`
+    : "";
+
   const ocrSection = `## OCR結果
 - 日付: ${ocrResult.date ?? "不明"}
 - ${isIssued ? "宛先（売上先）" : "取引先（支払先）"}: ${ocrResult.vendor_name ?? "不明"}
@@ -195,7 +203,7 @@ ${TAX_CATEGORY_PROMPT}
      現金・預金・未払金・仮払消費税の行は必ず null にすること
      （同じ取引を何重にも数えることになるため）
    - tax_rate は小数で書くこと（10% は 0.1、8% は 0.08）
-   - インボイス登録番号（T＋13桁）が無い課税仕入れは経過措置の区分を使う
+   - インボイス登録番号（T＋13桁）が無い課税仕入れは経過措置の区分を使う${transitionHint}
 7. 外貨建て取引の場合:
    - 金額は全て円換算後の値を使用すること
    - 摘要に原通貨金額とレートを記載（例: 「$40.98 @150.32」）
@@ -294,6 +302,12 @@ JSONのみ返してください。`;
 
   const suggestion = JSON.parse(jsonMatch[0]) as AiJournalSuggestion;
 
+  // 経過措置の区分の割合を、取引の日に合わせる（AIが古い割合を選んでも、日付で決まる割合に直す）
+  if (Array.isArray(suggestion.lines)) {
+    const txDate = suggestion.entry_date ?? ocrResult.date;
+    for (const line of suggestion.lines) line.tax_category = alignTransitionTaxCategory(line.tax_category, txDate);
+  }
+
   // 請求書に源泉徴収税額が書いてあるのに預り金の行が無ければ、差し引いた形に直す（書類に書いてある事実なので聞かない）
   if (!isIssued && ocrResult.withholding_tax && Array.isArray(suggestion.lines)) {
     const whAccount = pickWithholdingAccount((accounts ?? []) as { name: string }[]);
@@ -304,11 +318,15 @@ JSONのみ返してください。`;
   }
 
   // 4. レシートに保存
+  // 「仕訳をまだ作っていない」印（読み取りと分けて作るとき）は、提案ができたここで消す
   await supabase
     .from("receipts")
     .update({
       ai_journal_suggestion:
         suggestion as unknown as import("@/types/database").Json,
+      ...(ocrResult.journal_pending
+        ? { ocr_result: { ...ocrResult, journal_pending: undefined } as unknown as import("@/types/database").Json }
+        : {}),
     })
     .eq("id", receiptId);
 

@@ -21,6 +21,25 @@ export function inboxFileKind(name: string, type = ""): InboxFileKind {
 /** 証憑として保存できる大きさ（receipt-storage と同じ） */
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 
+/**
+ * 1回の処理で仕訳を作る証憑の数（同時に作る）。
+ * 1枚の写真に多くのレシートがあるとき、全部の仕訳を1回の処理で作ると処理時間の上限（本番で約5分）で切れるので、
+ * 読み取りのあと、この件数ずつ別の処理に分けて作る（1件10〜20秒）。
+ */
+export const INBOX_JOURNAL_BATCH = 3;
+
+/**
+ * サーバーの処理が時間切れ・通信切れで終わったとき、ブラウザに出る英語の決まり文句
+ * （"An unexpected response was received from the server." など）を、次にすることが分かる文に直す。
+ */
+export function friendlyActionError(e: unknown, fallback = "処理に失敗しました"): string {
+  const msg = e instanceof Error ? e.message : "";
+  if (/unexpected response|failed to fetch|fetch failed|networkerror|load failed|timed? ?out/i.test(msg)) {
+    return "処理に時間がかかりすぎたか、通信が切れました。同じファイルをもう一度入れてください（読み取りが済んでいれば、続きから仕訳を作ります）。くり返すときは、1枚の写真に写すレシートを4枚くらいに減らしてください。";
+  }
+  return msg || fallback;
+}
+
 export type TableKind = "journal" | "bank" | "card" | "payroll" | "unknown";
 
 const HEADER_WORDS = /日付|年月日|取引日|利用日|ご利用日|摘要|内容|お取引内容|入金|出金|お預り|お引出|預入|引出|支払|金額|残高|借方|貸方|勘定科目|科目|利用店|ご利用先|基本給|総支給|差引支給/;

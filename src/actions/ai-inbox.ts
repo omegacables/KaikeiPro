@@ -4,7 +4,9 @@
  * AIの取込箱（仕訳入力の「1つの箱」）。
  *
  *   1. 入れられた写真・PDFを、AIが何の書類かを先に見分ける（triageInboxDocument）
- *        領収書・請求書・売上日報 → processInboxReceipt（読み取り → 仕訳 → 迷った点を要確認ボックスへ）
+ *        領収書・請求書・売上日報 → readInboxReceipt（読み取り）→ journalizeInboxReceipts（仕訳。数件ずつ）
+ *                                    → finishInboxReceipt（迷った点を要確認ボックスへ）
+ *          ※ 1回の処理にまとめると、1枚の写真に多くのレシートがあるとき処理時間の上限（本番で約5分）で切れる
  *        通帳・カード明細のPDF    → processInboxStatement（行を読み取り → 銀行CSVと同じ仕訳の候補の表へ）
  *   2. 表（CSV・Excel）は画面で読み、見出しで見分けられなければ classifyInboxTable でAIに聞く
  *   3. 要確認ボックス（ai_inbox_items）: AIの質問に利用者がチャットで答えると、AIが仕訳を直す（answerInboxItem）
@@ -19,15 +21,15 @@ import { assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
 import { downloadReceiptImage, getReceiptImageUrl } from "./receipt-storage";
 import { normalizePaymentMethod, storeReceiptFile, supabaseReceiptIO } from "@/lib/receipt-upload";
 import { analyzeJournalCsv, type JournalCsvAnalysis } from "./journal-csv-ai";
-import { processReceiptOcr, updateOcrResult } from "./ocr";
+import { processReceiptOcr, updateOcrResult, listPendingJournalReceipts } from "./ocr";
 import { generateJournalSuggestion } from "./ai-journal";
 import { extractStatementTransactions } from "./statement-lines";
 import { analyzeBankCsv, type BankCsvSuggestion, type BankCsvAnalysis } from "./bank-csv-ai";
 import { updateJournalEntryWithLines, deleteJournalEntries } from "./journals";
 import { loadEntertainmentContext } from "@/lib/entertainment-db";
 import { isEntertainmentKind, perPersonLimit } from "@/lib/entertainment";
-import { chunk, classifyTable, reviewQuestionFor, statementLinesToTable, type InboxReason, type TableKind } from "@/lib/inbox";
-import { TAX_CATEGORY_LIST, sanitizeTaxCategory } from "@/lib/tax-category";
+import { chunk, classifyTable, reviewQuestionFor, statementLinesToTable, INBOX_JOURNAL_BATCH, type InboxReason, type TableKind } from "@/lib/inbox";
+import { TAX_CATEGORY_LIST, sanitizeTaxCategory, alignTransitionTaxCategory } from "@/lib/tax-category";
 import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
 import type { OcrResult } from "@/types/index";
 import type { Json } from "@/types/database";
@@ -120,23 +122,48 @@ type EntryWithLines = {
   }[];
 };
 
+export type InboxReceiptRead = {
+  /** 仕訳をこれから作る証憑（1枚の写真に複数のレシートがあれば、分けた証憑ごと） */
+  pending: string[];
+  /** 読み取りに失敗したときの理由（失敗しても、要確認ボックスで聞けるよう先へ進む） */
+  ocrError: string | null;
+};
+
 /**
- * 証憑を読み取って仕訳を作り、迷った点・読み取りにくい点を要確認ボックスに入れる。
- * 1枚の写真に複数のレシートがあれば、分けた証憑ごとに結果を返す。
+ * 手順1: 証憑を読み取る（仕訳はまだ作らない）。1枚の写真に複数のレシートがあれば、証憑を分けて保存する。
  */
-async function processInboxReceiptImpl(receiptId: string, fileName: string, memo?: string | null): Promise<InboxReceiptResult[]> {
+async function readInboxReceiptImpl(receiptId: string, memo?: string | null): Promise<InboxReceiptRead> {
+  await resolveClientIdForRecord("receipts", receiptId);
+  let ocrError: string | null = null;
+  try {
+    await processReceiptOcr(receiptId, memo, { deferJournal: true });
+  } catch (e) {
+    ocrError = e instanceof Error ? e.message : "読み取りに失敗しました";
+  }
+  return { pending: await listPendingJournalReceipts(receiptId), ocrError };
+}
+
+/**
+ * 手順2: 読み取った証憑の仕訳（下書き）を作る。1回に INBOX_JOURNAL_BATCH 件まで（同時に作る）。
+ * 1件が失敗しても止めない（その証憑は仕訳なしで残り、手順3で要確認ボックスに入る）。
+ */
+async function journalizeInboxReceiptsImpl(receiptIds: string[], memo?: string | null): Promise<void> {
+  const ids = receiptIds.slice(0, INBOX_JOURNAL_BATCH);
+  const settled = await Promise.allSettled(ids.map((id) => generateJournalSuggestion(id, memo)));
+  settled.forEach((s, i) => {
+    if (s.status === "rejected") console.error(`[ai-inbox] 仕訳提案エラー (${ids[i]}):`, s.reason instanceof Error ? s.reason.message : s.reason);
+  });
+}
+
+/**
+ * 手順3: 迷った点・読み取りにくい点を要確認ボックスに入れ、分けた証憑ごとの結果を返す。
+ */
+async function finishInboxReceiptImpl(receiptId: string, fileName: string, ocrFailed: string | null): Promise<InboxReceiptResult[]> {
   const clientId = await resolveClientIdForRecord("receipts", receiptId);
   const db = await createServerSupabaseClient();
   const {
     data: { user },
   } = await db.auth.getUser();
-
-  let ocrFailed: string | null = null;
-  try {
-    await processReceiptOcr(receiptId, memo);
-  } catch (e) {
-    ocrFailed = e instanceof Error ? e.message : "読み取りに失敗しました";
-  }
 
   const admin = createAdminSupabaseClient();
   const { data: base } = await admin.from("receipts").select("image_path").eq("id", receiptId).single();
@@ -672,6 +699,8 @@ ${answer}
           })
         : await currentJournalLines(db, journalEntryId);
       const date = (isIsoDate(ai.journal?.entry_date) ? (ai.journal?.entry_date as string) : null) ?? fixDate ?? journal?.entryDate;
+      // 経過措置の区分の割合を、取引の日に合わせる（日付を直したときも、その日の割合にそろえる）
+      for (const l of lines) l.tax_category = alignTransitionTaxCategory(l.tax_category, date) as typeof l.tax_category;
       await updateJournalEntryWithLines(
         journalEntryId,
         { entry_date: date ?? new Date().toISOString().slice(0, 10), description: ai.journal?.description ?? journal?.description ?? null, needs_review: !resolved },
@@ -754,7 +783,16 @@ async function toResult<T>(what: string, fn: () => Promise<T>): Promise<ActionRe
 export type InboxUpload = {
   receiptId: string;
   /** 同じファイルが登録済みだったとき、その証憑の中身（読み取り済みなら processed=true） */
-  duplicate: { uploadedAt: string | null; date: string | null; vendor: string | null; amount: number | null; processed: boolean; journalized: boolean } | null;
+  duplicate: {
+    uploadedAt: string | null;
+    date: string | null;
+    vendor: string | null;
+    amount: number | null;
+    processed: boolean;
+    journalized: boolean;
+    /** 読み取りは済んだが仕訳をまだ作っていない証憑の数（前の取込が途中で止まったとき。続きから作る） */
+    pendingJournals: number;
+  } | null;
 };
 
 /**
@@ -783,6 +821,7 @@ async function uploadInboxFileImpl(formData: FormData): Promise<InboxUpload> {
   const { data: r } = await db.from("receipts").select("status, uploaded_at, ocr_result").eq("id", saved.id).maybeSingle();
   const ocr = (r?.ocr_result ?? null) as OcrResult | null;
   const { count } = await db.from("journal_entries").select("id", { count: "exact", head: true }).eq("receipt_id", saved.id);
+  const pendingJournals = (await listPendingJournalReceipts(saved.id).catch(() => [])).length;
   return {
     receiptId: saved.id,
     duplicate: {
@@ -792,6 +831,7 @@ async function uploadInboxFileImpl(formData: FormData): Promise<InboxUpload> {
       amount: ocr?.amount_jpy ?? ocr?.amount_total ?? null,
       processed: r?.status !== "uploaded" && r?.status !== "processing",
       journalized: (count ?? 0) > 0,
+      pendingJournals,
     },
   };
 }
@@ -802,8 +842,21 @@ export async function uploadInboxFile(formData: FormData): Promise<ActionResult<
 export async function triageInboxDocument(receiptId: string): Promise<ActionResult<DocumentTriage>> {
   return toResult("書類の見分け", () => triageInboxDocumentImpl(receiptId));
 }
-export async function processInboxReceipt(receiptId: string, fileName: string, memo?: string | null): Promise<ActionResult<InboxReceiptResult[]>> {
-  return toResult("読み取り", () => processInboxReceiptImpl(receiptId, fileName, memo));
+export async function readInboxReceipt(receiptId: string, memo?: string | null): Promise<ActionResult<InboxReceiptRead>> {
+  return toResult("読み取り", () => readInboxReceiptImpl(receiptId, memo));
+}
+/** 前の取込が途中で止まった写真・PDFの、仕訳をまだ作っていない証憑 */
+export async function listInboxPendingJournals(receiptId: string): Promise<ActionResult<string[]>> {
+  return toResult("証憑の確認", () => listPendingJournalReceipts(receiptId));
+}
+export async function journalizeInboxReceipts(receiptIds: string[], memo?: string | null): Promise<ActionResult<null>> {
+  return toResult("仕訳の作成", async () => {
+    await journalizeInboxReceiptsImpl(receiptIds, memo);
+    return null;
+  });
+}
+export async function finishInboxReceipt(receiptId: string, fileName: string, ocrError: string | null): Promise<ActionResult<InboxReceiptResult[]>> {
+  return toResult("読み取り結果の確認", () => finishInboxReceiptImpl(receiptId, fileName, ocrError));
 }
 /**
  * 取引の書類ではない（名刺・見積書・関係ない写真など）と見分けた写真・PDF。

@@ -1226,7 +1226,7 @@ export default function JournalsPage() {
                   <AlertTriangle className="size-4 text-warning shrink-0" />
                 )}
                 <p className="text-sm">
-                  {bankResult.created} 件登録（status: draft）
+                  {bankResult.created} 件を登録しました（確認済）
                   {bankResult.errors.length > 0 && ` / ${bankResult.errors.length} 件エラー`}
                 </p>
               </div>

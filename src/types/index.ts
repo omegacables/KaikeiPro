@@ -194,6 +194,8 @@ export interface OcrResult {
   /** 同じ写真から読み取ったうちの何件目か・全部で何件か */
   photo_index?: number;
   photo_count?: number;
+  /** 読み取りは済んだが、仕訳をまだ作っていない（1枚の写真に多くのレシートがあるとき、仕訳は読み取りと分けて少しずつ作る）。仕訳の提案を作ったら消す */
+  journal_pending?: boolean;
   /** 飲食のレシートに印字された人数・客数（交際費の1人当たりの判定に使う） */
   guest_count?: number;
   /** 読み取りやすさ。unreadable は金額などが読めない、partly_unclear は一部がぼやけている */

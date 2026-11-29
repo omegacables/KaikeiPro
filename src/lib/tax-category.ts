@@ -1,3 +1,5 @@
+import { getInvoiceTransitionRate, transitionTaxCategoryCode } from "./constants";
+
 /**
  * 消費税の税区分。
  *
@@ -287,4 +289,18 @@ export function taxCategoryOnAccountChange(
   const cur = taxCategoryInfo(current);
   if (cur && cur.side === taxCategoryInfo(def)?.side && cur.rate > 0 && !cur.badDebt && !cur.importTax) return cur.code;
   return def;
+}
+
+/**
+ * 経過措置の税区分（インボイスの登録番号が無い仕入れ）の割合を、取引の日に合わせる。
+ * AIは「登録番号が無い → 経過措置」とまでは決めるが、80・70・50・30% のどれかは取引の日で決まる
+ * （2026-10-01 から 70%。割合の表は constants.ts の getInvoiceTransitionRate が唯一の正）。
+ * 経過措置でない区分・日付が分からないとき・経過措置の期間を過ぎた日は、そのまま返す。
+ */
+export function alignTransitionTaxCategory<T extends string | null | undefined>(code: T, date: string | null | undefined): T | TaxCategoryCode {
+  const m = typeof code === "string" ? code.match(/^purchase_(10|08)_trans_(?:80|70|50|30)$/) : null;
+  if (!m || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return code;
+  const rate = getInvoiceTransitionRate(new Date(`${date}T00:00:00Z`));
+  const aligned = sanitizeTaxCategory(transitionTaxCategoryCode(rate, m[1] === "08" ? 0.08 : 0.1));
+  return aligned ?? code;
 }

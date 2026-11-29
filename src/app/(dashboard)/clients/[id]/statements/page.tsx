@@ -1509,7 +1509,7 @@ export default function StatementsPage() {
               </p>
             </div>
             <Link
-              href={`/clients/${id}/journals`}
+              href={`/clients/${id}/ledgers?tab=journal&filter=review`}
               className="shrink-0 rounded-lg border border-border px-3 py-1.5 text-sm font-bold text-foreground hover:bg-muted/30"
             >
               仕訳を確認する

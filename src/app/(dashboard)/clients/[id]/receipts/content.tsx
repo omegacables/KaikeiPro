@@ -51,7 +51,7 @@ import {
 import { getReceipts, updateReceipt, deleteReceipt, deleteReceipts } from "@/actions/receipts";
 import { useFiscalPeriods } from "@/lib/use-fiscal-periods";
 import { getReceiptImageUrl } from "@/actions/receipt-storage";
-import { processReceiptOcr, updateOcrResult } from "@/actions/ocr";
+import { processReceiptOcr, listPendingJournalReceipts, updateOcrResult } from "@/actions/ocr";
 import { generateJournalSuggestion, approveJournalSuggestion } from "@/actions/ai-journal";
 import {
   getStatementLines,
@@ -434,7 +434,11 @@ export function ReceiptsPageContent({
   const handleRunOcr = async (receiptId: string) => {
     setRunningOcr(true);
     try {
-      await processReceiptOcr(receiptId);
+      // 読み取りと仕訳づくりを分けて呼ぶ（1枚の写真に多くのレシートがあると、1回の処理では時間の上限で切れる）
+      await processReceiptOcr(receiptId, null, { deferJournal: true });
+      for (const id of await listPendingJournalReceipts(receiptId)) {
+        await generateJournalSuggestion(id).catch((e) => console.error("仕訳提案の生成に失敗しました:", e));
+      }
       refetch();
     } catch (e) {
       alert(e instanceof Error ? e.message : "OCR処理に失敗しました");

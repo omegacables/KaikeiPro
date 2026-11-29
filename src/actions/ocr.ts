@@ -41,8 +41,12 @@ async function fetchExchangeRate(
 export async function processReceiptOcr(
   receiptId: string,
   memo?: string | null,
-  /** noJournal: 読み取りだけして仕訳は作らない（名刺・見積書など、取引の書類ではないと分かっているとき） */
-  opts: { noJournal?: boolean } = {}
+  /**
+   * noJournal: 読み取りだけして仕訳は作らない（名刺・見積書など、取引の書類ではないと分かっているとき）
+   * deferJournal: 読み取りだけ先に済ませ、仕訳はあとで listPendingJournalReceipts の証憑ごとに作る。
+   *   1枚の写真に多くのレシートがあると、仕訳まで1回の処理で作るうちに処理時間の上限（本番で約5分）で切れるため
+   */
+  opts: { noJournal?: boolean; deferJournal?: boolean } = {}
 ): Promise<OcrResult> {
   console.log(`[ocr] processReceiptOcr開始: ${receiptId}`);
   // 所有権チェック（IDOR対策）: 呼び出し者がこの領収書にアクセスできることを確認。
@@ -369,6 +373,18 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         }
       }
 
+      // 仕訳にしない書類: 読み取れないもの（推測の金額で仕訳を作らない）、明細書（行ごとに仕訳にする。
+      // 合計で1本の仕訳を作ると二重計上になる）、見積書・契約書（お金が動いていない）。
+      // これらは AIの取込箱の要確認ボックスで聞くか、明細の取込で仕訳にする
+      const skipJournal =
+        opts.noJournal ||
+        ocrResult.legibility === "unreadable" ||
+        documentType === "statement" ||
+        documentType === "estimate" ||
+        documentType === "contract";
+      // 仕訳をあとで作るときは、まだ作っていない印を付けておく（途中で止まっても続きから作れる）
+      if (opts.deferJournal && !skipJournal) ocrResult.journal_pending = true;
+
       const updateData: Record<string, unknown> = {
         ocr_result: ocrResult as unknown as import("@/types/database").Json,
         status: "ocr_done",
@@ -391,19 +407,11 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
 
       console.log(`[ocr] OCR完了 (${i + 1}/${receiptsArray.length}): ${currentId}`);
 
-      // 仕訳にしない書類: 読み取れないもの（推測の金額で仕訳を作らない）、明細書（行ごとに仕訳にする。
-      // 合計で1本の仕訳を作ると二重計上になる）、見積書・契約書（お金が動いていない）。
-      // これらは AIの取込箱の要確認ボックスで聞くか、明細の取込で仕訳にする
-      const skipJournal =
-        opts.noJournal ||
-        ocrResult.legibility === "unreadable" ||
-        documentType === "statement" ||
-        documentType === "estimate" ||
-        documentType === "contract";
       if (skipJournal) {
         console.log(`[ocr] 仕訳を作らない書類のため提案を省略 (${currentId}): ${ocrResult.legibility ?? ""} ${documentType ?? ""}`);
         continue;
       }
+      if (opts.deferJournal) continue;
 
       // 仕訳提案は別途 try/catch — 失敗しても OCR 結果は保持する
       try {
@@ -429,6 +437,28 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
 
     throw error;
   }
+}
+
+/**
+ * 同じ写真・PDFから読み取った証憑のうち、仕訳をまだ作っていないもの（写真の中の順）。
+ * processReceiptOcr を deferJournal で呼んだあと、この証憑ごとに generateJournalSuggestion を呼ぶ。
+ */
+export async function listPendingJournalReceipts(receiptId: string): Promise<string[]> {
+  const clientId = await resolveClientIdForRecord("receipts", receiptId);
+  const supabase = createAdminSupabaseClient();
+  const { data: base } = await supabase.from("receipts").select("image_path").eq("id", receiptId).single();
+  if (!base?.image_path) return [];
+  const { data } = await supabase
+    .from("receipts")
+    .select("id, ocr_result")
+    .eq("client_id", clientId)
+    .eq("image_path", base.image_path as string)
+    .eq("status", "ocr_done")
+    .order("uploaded_at", { ascending: true });
+  return ((data ?? []) as { id: string; ocr_result: OcrResult | null }[])
+    .filter((r) => r.ocr_result?.journal_pending === true)
+    .sort((a, b) => (a.ocr_result?.photo_index ?? 0) - (b.ocr_result?.photo_index ?? 0))
+    .map((r) => r.id);
 }
 
 /**

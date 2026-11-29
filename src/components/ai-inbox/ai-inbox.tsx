@@ -20,7 +20,10 @@ import { getReceiptThumbnailUrls } from "@/actions/receipt-storage";
 import {
   uploadInboxFile,
   triageInboxDocument,
-  processInboxReceipt,
+  readInboxReceipt,
+  listInboxPendingJournals,
+  journalizeInboxReceipts,
+  finishInboxReceipt,
   processInboxStatement,
   settleInboxNonTransaction,
   classifyInboxTable,
@@ -29,14 +32,14 @@ import {
   type InboxReceiptResult,
   type StatementSuggestion,
 } from "@/actions/ai-inbox";
-import { inboxFileKind, splitTable, classifyTable, MAX_DOCUMENT_BYTES, INBOX_REASON_LABELS, type TableKind } from "@/lib/inbox";
+import { chunk, inboxFileKind, splitTable, classifyTable, friendlyActionError, MAX_DOCUMENT_BYTES, INBOX_JOURNAL_BATCH, INBOX_REASON_LABELS, type TableKind } from "@/lib/inbox";
 import { decodeText, gridFromText, gridsFromExcel } from "@/lib/payroll-file";
 import { AiOrb, AiWorkingLine, STAGE_ORB, useDocTheme } from "./thinking";
 import { InboxChat } from "./inbox-chat";
 import { unwrap } from "./unwrap";
 
 // choose: AIが決めきれず、利用者にボタンで選んでもらうところ（取引の書類でない・何の表か分からない）
-type Stage = "waiting" | "upload" | "triage" | "read" | "statement" | "table" | "done" | "review" | "error" | "choose";
+type Stage = "waiting" | "upload" | "triage" | "read" | "journal" | "statement" | "table" | "done" | "review" | "error" | "choose";
 
 type ChoiceKey = "read" | "delete" | "bank" | "card" | "journal" | "skip";
 
@@ -45,6 +48,8 @@ type QueueItem = {
   file: File;
   previewUrl: string | null;
   stage: Stage;
+  /** 処理中の文を、段階の決まった文の代わりに出す（例: 「仕訳を作っています…（3/12件）」） */
+  busyText?: string;
   /** 書類の種類（AIの見分け） */
   label?: string;
   message?: string;
@@ -71,7 +76,8 @@ const STAGE_TEXT: Partial<Record<Stage, string>> = {
   waiting: "待っています",
   upload: "アップロードしています…",
   triage: "書類の種類を見分けています…",
-  read: "文字を読み取り、仕訳を考えています…",
+  read: "文字を読み取っています…",
+  journal: "仕訳を考えています…",
   statement: "明細の行を読み取っています…",
   table: "表を読み込んでいます…",
 };
@@ -80,6 +86,7 @@ const STAGE_ORB_STATE: Partial<Record<Stage, keyof typeof STAGE_ORB>> = {
   upload: "upload",
   triage: "triage",
   read: "read",
+  journal: "journal",
   statement: "journal",
   table: "question",
 };
@@ -224,6 +231,11 @@ export function AiInbox({
     fd.append("client_id", clientId);
     const saved = unwrap(await uploadInboxFile(fd));
     const dup = saved.duplicate;
+    if (dup?.processed && dup.pendingJournals > 0) {
+      // 前の取込が、仕訳を作る途中で止まっている（時間切れ・画面を閉じたなど）。読み取り直さず、続きから仕訳を作る
+      await readReceipt(q, saved.receiptId, { resume: true });
+      return;
+    }
     if (dup?.processed) {
       // 同じ写真・PDFは取込済み。読み取り直さず、前の取込の中身を知らせる
       const what = [dup.date, dup.vendor, dup.amount != null ? formatCurrency(dup.amount) : null].filter(Boolean).join("・");
@@ -285,10 +297,37 @@ export function AiInbox({
     await readReceipt(q, saved.receiptId);
   };
 
-  /** レシート・請求書として読み取り、仕訳（下書き）を作る */
-  const readReceipt = async (q: QueueItem, receiptId: string) => {
-    patch(q.id, { stage: "read", choices: undefined });
-    const results = unwrap(await processInboxReceipt(receiptId, q.file.name, memo.trim() || null));
+  /**
+   * レシート・請求書として読み取り、仕訳（下書き）を作る。
+   * 読み取り → 仕訳（数件ずつ）→ 要確認の整理 を、別々の処理に分けて呼ぶ。1回にまとめると、
+   * 1枚の写真に多くのレシートがあるとき処理時間の上限（本番で約5分）で切れ、途中までしか入らない。
+   * resume: 前の取込が途中で止まった写真・PDF。読み取り直さず、仕訳がまだの証憑だけ続きから作る
+   */
+  const readReceipt = async (q: QueueItem, receiptId: string, opts: { resume?: boolean } = {}) => {
+    const note = memo.trim() || null;
+    let pending: string[];
+    let ocrError: string | null = null;
+    if (opts.resume) {
+      patch(q.id, { stage: "journal", choices: undefined });
+      pending = unwrap(await listInboxPendingJournals(receiptId));
+    } else {
+      patch(q.id, { stage: "read", choices: undefined });
+      const read = unwrap(await readInboxReceipt(receiptId, note));
+      pending = read.pending;
+      ocrError = read.ocrError;
+    }
+    let made0 = 0;
+    for (const part of chunk(pending, INBOX_JOURNAL_BATCH)) {
+      patch(q.id, {
+        stage: "journal",
+        busyText: pending.length > 1 ? `${pending.length}件の証憑を読み取りました。仕訳を考えています…（${made0 + 1}〜${made0 + part.length}件目／${pending.length}件）` : undefined,
+      });
+      // 1回が失敗しても止めない（その証憑は仕訳なしで残り、下の整理で要確認ボックスに入る）
+      await journalizeInboxReceipts(part, note).catch((e) => console.error("[ai-inbox] 仕訳の作成に失敗:", e));
+      made0 += part.length;
+    }
+    patch(q.id, { busyText: undefined });
+    const results = unwrap(await finishInboxReceipt(receiptId, q.file.name, ocrError));
     const review = results.filter((r) => r.itemId).length;
     const made = results.filter((r) => r.journalEntryId).length;
     patch(q.id, {
@@ -327,7 +366,7 @@ export function AiInbox({
       }
       if (q.receiptId && key === "read") await readReceipt(q, q.receiptId);
     } catch (e) {
-      patch(q.id, { stage: "error", choices: undefined, message: e instanceof Error ? e.message : "処理に失敗しました" });
+      patch(q.id, { stage: "error", choices: undefined, busyText: undefined, message: friendlyActionError(e) });
     } finally {
       await loadItems();
       onProcessed?.();
@@ -345,8 +384,7 @@ export function AiInbox({
       try {
         await processOne(next);
       } catch (e) {
-        const msg = e instanceof Error ? e.message : "処理に失敗しました";
-        patch(next.id, { stage: "error", message: msg });
+        patch(next.id, { stage: "error", busyText: undefined, message: friendlyActionError(e) });
       }
       await loadItems();
       onProcessed?.();
@@ -474,7 +512,7 @@ export function AiInbox({
                         AIが分析中です（{Math.min(doneCount + 1, queue.length)}/{queue.length}件）
                       </p>
                       <p className="text-sm text-muted-foreground mt-0.5">
-                        {current ? `${current.file.name}：${STAGE_TEXT[current.stage]}` : "準備しています…"} 続けてファイルを入れても大丈夫です。
+                        {current ? `${current.file.name}：${current.busyText ?? STAGE_TEXT[current.stage]}` : "準備しています…"} 続けてファイルを入れても大丈夫です。
                       </p>
                     </>
                   ) : (
@@ -618,7 +656,7 @@ function QueueRow({ q, onOpenItem, onChoose }: { q: QueueItem; onOpenItem: (item
             {q.label && <span className="ml-2 text-xs font-normal text-muted-foreground">{q.label}</span>}
           </p>
           {busy ? (
-            <AiWorkingLine text={STAGE_TEXT[q.stage] ?? ""} state={STAGE_ORB[STAGE_ORB_STATE[q.stage] ?? "read"]} className="mt-0.5" />
+            <AiWorkingLine text={q.busyText ?? STAGE_TEXT[q.stage] ?? ""} state={STAGE_ORB[STAGE_ORB_STATE[q.stage] ?? "read"]} className="mt-0.5" />
           ) : (
             <p
               className={cn(

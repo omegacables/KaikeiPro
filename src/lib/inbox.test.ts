@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classifyTable, findHeaderRow, inboxFileKind, reviewQuestionFor, splitTable, statementLinesToTable, chunk } from "./inbox";
+import { classifyTable, findHeaderRow, inboxFileKind, reviewQuestionFor, splitTable, statementLinesToTable, chunk, friendlyActionError, INBOX_JOURNAL_BATCH } from "./inbox";
 
 describe("inboxFileKind", () => {
   it("拡張子と種類で見分ける", () => {
@@ -126,5 +126,31 @@ describe("reviewQuestionFor", () => {
   });
   it("問題が無ければ聞かない", () => {
     expect(reviewQuestionFor({ ...base, ocr: { amount_total: 1000, confidence: 0.95, legibility: "clear" }, journal: journal() })).toBeNull();
+  });
+});
+
+describe("friendlyActionError", () => {
+  it("時間切れ・通信切れの英語の決まり文句を、次にすることが分かる文に直す", () => {
+    const msg = friendlyActionError(new Error("An unexpected response was received from the server."));
+    expect(msg).toContain("同じファイルをもう一度入れてください");
+    expect(msg).not.toMatch(/unexpected/i);
+    expect(friendlyActionError(new TypeError("Failed to fetch"))).toContain("続きから仕訳を作ります");
+  });
+  it("理由の分かっている失敗は、そのまま出す", () => {
+    expect(friendlyActionError(new Error("ファイルが10MBを超えています"))).toBe("ファイルが10MBを超えています");
+  });
+  it("理由が無いときは決まった文を出す", () => {
+    expect(friendlyActionError(null)).toBe("処理に失敗しました");
+    expect(friendlyActionError(new Error(""), "読み取りに失敗しました")).toBe("読み取りに失敗しました");
+  });
+});
+
+describe("INBOX_JOURNAL_BATCH", () => {
+  it("20件のレシートは、3件ずつ7回に分けて仕訳を作る（1回の処理を短くする）", () => {
+    const ids = Array.from({ length: 20 }, (_, i) => `r${i + 1}`);
+    const parts = chunk(ids, INBOX_JOURNAL_BATCH);
+    expect(parts).toHaveLength(7);
+    expect(parts.every((p) => p.length <= 3)).toBe(true);
+    expect(parts.flat()).toEqual(ids);
   });
 });

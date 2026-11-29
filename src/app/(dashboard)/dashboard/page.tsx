@@ -154,7 +154,8 @@ const PENDING_KINDS: {
     label: "要確認の仕訳",
     why: "決算書の集計に入りません",
     count: (w) => w.needsReviewJournals,
-    href: (id) => `/clients/${id}/journals`,
+    // 要確認の仕訳の一覧は仕訳帳にある（仕訳入力の画面には、AIの質問の箱しか無い）
+    href: (id) => `/clients/${id}/ledgers?tab=journal&filter=review`,
   },
   {
     key: "statement",
