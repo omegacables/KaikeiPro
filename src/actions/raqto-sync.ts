@@ -5,6 +5,7 @@ import { createRaqtoSupabaseClient } from "@/lib/supabase-raqto";
 import { getRaqtoIntegration } from "@/actions/raqto-integration";
 import { assertClientAccess } from "@/lib/authz";
 import { assignPartnerSubAccounts } from "@/lib/partner-sub-accounts";
+import { raqtoJournalLines } from "@/lib/raqto-journal";
 import type {
   RaqtoPartner,
   RaqtoOrder,
@@ -31,77 +32,6 @@ function emptyResult(): RaqtoSyncResult {
 
 /** Raqto側の帳票が「発行済み」として扱える状態か（下書き・無効は取り込まない。Raqto AI 側の連携と同じ基準） */
 const RAQTO_ISSUED_STATUSES = ["issued", "sent", "accepted", "paid"];
-
-/** 税区分コード（tax_categories.code）。売上/仕入 × 税率で決める */
-function raqtoTaxCategory(kind: "sales" | "purchase", rate: number): { code: string; rate: number } {
-  const prefix = kind === "sales" ? "sales" : "purchase";
-  if (rate === 8) return { code: `${prefix}_08_reduced`, rate: 0.08 };
-  if (rate === 0) return { code: `${prefix}_exempt`, rate: 0 };
-  return { code: `${prefix}_10`, rate: 0.1 };
-}
-
-/** Raqto側の明細を税率ごとの税込額にまとめる（明細が無いときは帳票合計を10%の1行） */
-function raqtoAmountsByRate(
-  items: Array<{ tax_rate: number; subtotal: number; tax_amount: number }>,
-  total: number
-): Array<{ rate: number; amount: number }> {
-  const groups = new Map<number, number>();
-  for (const item of items) {
-    const rate = Number(item.tax_rate);
-    groups.set(rate, (groups.get(rate) ?? 0) + Number(item.subtotal) + Number(item.tax_amount));
-  }
-  const rows = [...groups.entries()]
-    .filter(([, amount]) => amount > 0)
-    .sort((a, b) => b[0] - a[0])
-    .map(([rate, amount]) => ({ rate, amount }));
-  if (rows.length === 0) return [{ rate: 10, amount: total }];
-  // 明細の合計が帳票合計と違う（PDF取込で原本の合計を優先した・端数の違い等）ときは、
-  // 差額を金額の最も大きい税率に寄せて帳票合計に合わせる（8%だけの請求書を10%にしない）
-  const diff = total - rows.reduce((acc, r) => acc + r.amount, 0);
-  if (diff !== 0) {
-    const largest = rows.reduce((a, b) => (b.amount > a.amount ? b : a));
-    largest.amount += diff;
-    if (rows.some((r) => r.amount <= 0)) return [{ rate: largest.rate, amount: total }];
-  }
-  return rows;
-}
-
-type RaqtoJournalLine = {
-  account_id: string;
-  debit_amount: number;
-  credit_amount: number;
-  tax_category?: string;
-  tax_rate?: number;
-  sort_order: number;
-};
-
-/**
- * 売上（売掛金 / 売上高）または仕入（仕入高 / 買掛金）の仕訳明細。
- * 売上高・仕入高側は税率ごとに行を分ける。
- */
-function raqtoJournalLines(
-  kind: "sales" | "purchase",
-  accounts: { taxed: string; counter: string },
-  total: number,
-  items: Array<{ tax_rate: number; subtotal: number; tax_amount: number }>
-): RaqtoJournalLine[] {
-  const byRate = raqtoAmountsByRate(items, total);
-  const lines: RaqtoJournalLine[] = [];
-  if (kind === "sales") {
-    lines.push({ account_id: accounts.counter, debit_amount: total, credit_amount: 0, sort_order: 0 });
-    byRate.forEach(({ rate, amount }, i) => {
-      const tax = raqtoTaxCategory("sales", rate);
-      lines.push({ account_id: accounts.taxed, debit_amount: 0, credit_amount: amount, tax_category: tax.code, tax_rate: tax.rate, sort_order: i + 1 });
-    });
-  } else {
-    byRate.forEach(({ rate, amount }, i) => {
-      const tax = raqtoTaxCategory("purchase", rate);
-      lines.push({ account_id: accounts.taxed, debit_amount: amount, credit_amount: 0, tax_category: tax.code, tax_rate: tax.rate, sort_order: i });
-    });
-    lines.push({ account_id: accounts.counter, debit_amount: 0, credit_amount: total, sort_order: lines.length });
-  }
-  return lines;
-}
 
 async function getRaqtoCompanyId(clientId: string): Promise<string> {
   // Raqto側はサービスロールで読むため、先に呼び出し者のアクセス権を検証する
@@ -428,8 +358,17 @@ export async function importRaqtoSalesOrders(clientId: string): Promise<RaqtoSyn
           : salesAccountId && receivableAccountId
             ? { taxed: salesAccountId, counter: receivableAccountId }
             : null;
+        // 値引き・返金（マイナス）の行は逆の側に立てる。合計0円で何も残らないときは仕訳を作らない
+        const lines = journalAccounts
+          ? raqtoJournalLines(
+              received ? "purchase" : "sales",
+              journalAccounts,
+              Number(doc.total_amount),
+              (docItems as RaqtoDocumentItem[] | null) ?? []
+            )
+          : [];
         let journalEntryId: string | null = null;
-        if (journalAccounts) {
+        if (lines.length > 0) {
           const partnerName = partnerNameMap.get(doc.partner_id) ?? "";
           const desc = [partnerName, doc.document_number, doc.subject ?? ""].filter(Boolean).join(" ").trim();
           const { data: entry, error: entryError } = await supabase
@@ -447,12 +386,6 @@ export async function importRaqtoSalesOrders(clientId: string): Promise<RaqtoSyn
             .single();
 
           if (!entryError && entry) {
-            const lines = raqtoJournalLines(
-              received ? "purchase" : "sales",
-              journalAccounts,
-              Number(doc.total_amount),
-              ((docItems as RaqtoDocumentItem[] | null) ?? [])
-            );
             const { error: linesError } = await supabase
               .from("journal_entry_lines")
               .insert(lines.map((line) => ({ journal_entry_id: entry.id, ...line })));
@@ -535,9 +468,19 @@ export async function importRaqtoSalesOrders(clientId: string): Promise<RaqtoSyn
         .eq("order_id", order.id)
         .order("sort_order");
 
-      // Create sales journal entry if accounts exist
+      // 売上の仕訳（売掛金 / 売上高）。売上高は明細の税率ごとに分け、値引きの行は逆の側に立てる
+      // （帳票からの取込・Raqto AI 側からの連携と同じ組み立て方）
+      const lines =
+        salesAccountId && receivableAccountId
+          ? raqtoJournalLines(
+              "sales",
+              { taxed: salesAccountId, counter: receivableAccountId },
+              Number(order.total_amount),
+              (orderItems as RaqtoOrderItem[] | null) ?? []
+            )
+          : [];
       let journalEntryId: string | null = null;
-      if (salesAccountId && receivableAccountId) {
+      if (lines.length > 0) {
         const partnerName = partnerNameMap.get(order.partner_id) ?? "";
         const desc = `${partnerName} ${order.order_number}`.trim();
         const { data: entry, error: entryError } = await supabase
@@ -555,11 +498,16 @@ export async function importRaqtoSalesOrders(clientId: string): Promise<RaqtoSyn
           .single();
 
         if (!entryError && entry) {
-          journalEntryId = entry.id;
-          await supabase.from("journal_entry_lines").insert([
-            { journal_entry_id: entry.id, account_id: receivableAccountId, debit_amount: order.total_amount, credit_amount: 0, sort_order: 0 },
-            { journal_entry_id: entry.id, account_id: salesAccountId, debit_amount: 0, credit_amount: order.total_amount, tax_category: "sales_10", tax_rate: 0.1, sort_order: 1 },
-          ]);
+          const { error: linesError } = await supabase
+            .from("journal_entry_lines")
+            .insert(lines.map((line) => ({ journal_entry_id: entry.id, ...line })));
+          if (linesError) {
+            // 行のない仕訳を残さない
+            await supabase.from("journal_entries").delete().eq("id", entry.id);
+            result.errors.push(`仕訳明細「${desc}」: ${linesError.message}`);
+          } else {
+            journalEntryId = entry.id;
+          }
         }
       }
 
@@ -707,6 +655,16 @@ export async function importRaqtoPurchaseOrders(clientId: string): Promise<Raqto
         tax_amount: item.tax_amount,
       })) ?? [];
 
+      // 仕入の仕訳（仕入高 / 買掛金）。仕入高は明細の税率ごとに分け、値引きの行は逆の側に立てる
+      // （Raqto AI 側からの連携と同じ組み立て方）。0円の発注は仕訳にしない
+      const lines = raqtoJournalLines(
+        "purchase",
+        { taxed: purchaseAccountId, counter: payableAccountId },
+        Number(po.total_amount),
+        (poItems as RaqtoOrderItem[] | null) ?? []
+      );
+      if (lines.length === 0) continue;
+
       const { data: entry, error: entryError } = await supabase
         .from("journal_entries")
         .insert({
@@ -733,13 +691,12 @@ export async function importRaqtoPurchaseOrders(clientId: string): Promise<Raqto
 
       const { error: linesError } = await supabase
         .from("journal_entry_lines")
-        .insert([
-          { journal_entry_id: entry.id, account_id: purchaseAccountId, debit_amount: po.total_amount, credit_amount: 0, tax_category: "purchase_10", tax_rate: 0.1, sort_order: 0 },
-          { journal_entry_id: entry.id, account_id: payableAccountId, debit_amount: 0, credit_amount: po.total_amount, sort_order: 1 },
-        ]);
+        .insert(lines.map((line) => ({ journal_entry_id: entry.id, ...line })));
 
       if (linesError) {
-        result.errors.push(`発注仕訳明細: ${linesError.message}`);
+        // 行のない仕訳を残さない（残すと、次の同期で取り込み済みと見なされて作り直されない）
+        await supabase.from("journal_entries").delete().eq("id", entry.id);
+        result.errors.push(`発注仕訳明細「${description}」: ${linesError.message}`);
       } else {
         createdCount++;
       }
