@@ -6,6 +6,7 @@
  *   1本にした仕訳（same）… { same: true, ほか（消した側の控え） }
  *   書類の仕訳（入金消込の画面の入金と組んだとき）… { payments: [{ id, amount }] }
  * 入金消込の画面の入金とつながっている仕訳には metadata.payment_id が付く。
+ * 振込手数料を足した仕訳には metadata.fee（足した行の控え。取り消すときに外す）が付く。
  */
 
 import { partnerSubAccountId } from "@/lib/partner-sub-accounts";
@@ -42,7 +43,12 @@ export type Settlement = {
   auto?: boolean;
   at?: string;
   doc_name?: string;
+  /** amount のうち、入金から引かれていた振込手数料 */
+  fee?: number;
 };
+
+/** 仕訳に足した振込手数料: 増やした売掛金の行と、足した行 */
+type FeeRecord = { amount: number; credit_line_id: string; line_ids: string[] };
 
 export type EntryRow = {
   id: string;
@@ -52,7 +58,7 @@ export type EntryRow = {
   status: string;
   needs_review: boolean;
   receipt_id: string | null;
-  metadata: ({ settlement?: Settlement; payment_id?: string; /** 明細に書いてあるとおりの文字 */ statement_text?: string } & Record<string, unknown>) | null;
+  metadata: ({ settlement?: Settlement; payment_id?: string; fee?: FeeRecord; /** 明細に書いてあるとおりの文字 */ statement_text?: string } & Record<string, unknown>) | null;
   journal_entry_lines: LineRow[];
 };
 
@@ -149,6 +155,68 @@ async function pointEntryAt(db: Db, e: EntryRow, target: { accountId: string; su
   await resolveInbox(db, e.id);
 }
 
+/**
+ * 入金の仕訳に、差し引かれていた振込手数料を足す（自社が負担したものとして、支払手数料にする）。
+ *   普通預金 21,560 ／ 売掛金 21,560 → 普通預金 21,560・支払手数料 400・仮払消費税 40 ／ 売掛金 22,000
+ * exclusive: 税抜経理（消費税を別の行に分けている会社）か
+ */
+async function addFee(db: Db, clientId: string, entryId: string, fee: number, exclusive: boolean): Promise<void> {
+  const { data, error } = await db.from("journal_entries").select(ENTRY_COLUMNS).eq("id", entryId).single();
+  dbFail(error);
+  const e = data as unknown as EntryRow;
+  if (e.metadata?.fee) return;
+  const credits = e.journal_entry_lines.filter((l) => (Number(l.credit_amount) || 0) > 0);
+  if (credits.length !== 1) throw new Error("入金の仕訳の形が複雑なため、振込手数料を足せません。仕訳帳で直してください");
+  const { data: accounts } = await db.from("accounts").select("id, name, client_id").or(`client_id.eq.${clientId},client_id.is.null`).eq("is_active", true).in("name", ["支払手数料", "仮払消費税"]);
+  const accountId = (name: string) => {
+    const hit = (accounts ?? []).filter((a) => a.name === name);
+    return (hit.find((a) => a.client_id) ?? hit[0])?.id as string | undefined;
+  };
+  const feeId = accountId("支払手数料");
+  if (!feeId) throw new Error("勘定科目「支払手数料」が見つからないため、振込手数料の仕訳を作れません");
+  const taxId = exclusive ? accountId("仮払消費税") : undefined;
+  const tax = taxId ? Math.floor((fee * 10) / 110) : 0;
+  const order = Math.max(...e.journal_entry_lines.map((l) => l.sort_order));
+  const { data: added, error: addError } = await db
+    .from("journal_entry_lines")
+    .insert([
+      { journal_entry_id: e.id, account_id: feeId, debit_amount: fee - tax, credit_amount: 0, tax_category: "purchase_10", tax_rate: 0.1, sort_order: order + 1 },
+      ...(taxId && tax > 0 ? [{ journal_entry_id: e.id, account_id: taxId, debit_amount: tax, credit_amount: 0, tax_category: null, tax_rate: null, sort_order: order + 2 }] : []),
+    ])
+    .select("id");
+  dbFail(addError);
+  const lineIds = ((added ?? []) as { id: string }[]).map((l) => l.id);
+  const { error: creditError } = await db.from("journal_entry_lines").update({ credit_amount: Number(credits[0].credit_amount) + fee }).eq("id", credits[0].id);
+  if (creditError) {
+    await db.from("journal_entry_lines").delete().in("id", lineIds);
+    dbFail(creditError);
+  }
+  await patchMetadata(db, e.id, { fee: { amount: fee, credit_line_id: credits[0].id, line_ids: lineIds } satisfies FeeRecord });
+}
+
+/** 足した振込手数料を外す。あとから人が仕訳を直していたら（控えた行が無くなっていたら）触らない */
+async function removeFee(db: Db, entryId: string): Promise<void> {
+  const { data } = await db.from("journal_entries").select(ENTRY_COLUMNS).eq("id", entryId).maybeSingle();
+  const e = data as unknown as EntryRow | null;
+  const fee = e?.metadata?.fee;
+  if (!e || !fee) return;
+  const credit = e.journal_entry_lines.find((l) => l.id === fee.credit_line_id);
+  if (credit && fee.line_ids.every((id) => e.journal_entry_lines.some((l) => l.id === id))) {
+    dbFail((await db.from("journal_entry_lines").update({ credit_amount: Number(credit.credit_amount) - fee.amount }).eq("id", credit.id)).error);
+    dbFail((await db.from("journal_entry_lines").delete().in("id", fee.line_ids)).error);
+  }
+  const rest = { ...(e.metadata ?? {}) };
+  delete rest.fee;
+  dbFail((await db.from("journal_entries").update({ metadata: rest as unknown as Json }).eq("id", e.id)).error);
+}
+
+/** 登録した入金の消込を取り消すとき、その入金の仕訳から振込手数料を外す */
+export async function removePaymentFee(db: Db, clientId: string, paymentId: string): Promise<void> {
+  const { data, error } = await db.from("journal_entries").select("id").eq("client_id", clientId).eq("metadata->>payment_id", paymentId);
+  dbFail(error);
+  for (const r of data ?? []) await removeFee(db, r.id as string);
+}
+
 /** 仕訳を1本消す（同じ取引を1本にするとき）。呼ぶ前に、つながっているものを残す側に付け替えておく */
 async function dropEntry(db: Db, entryId: string): Promise<void> {
   dbFail((await db.from("journal_entry_lines").delete().eq("journal_entry_id", entryId)).error);
@@ -220,6 +288,8 @@ export type SettleOptions = {
   userId: string;
   /** 1本にするとき、書類の仕訳のほうを残す */
   keepDoc?: boolean;
+  /** 入金から引かれていた振込手数料。入金の額と合わせて、書類の残りを消す */
+  fee?: number;
 };
 
 /** 1組を突き合わせる。残った（明細の側の）仕訳か入金の id を返す */
@@ -233,18 +303,32 @@ export async function settlePairRows(db: Db, clientId: string, money: MoneyRow, 
     return mergeSame(db, money, doc, opts.keepDoc ?? false, opts.auto);
   }
   if (!opts.auto) await learnAlias(db, doc.partnerId, money.text);
-  const amount = Math.round(money.amount);
+  const fee = opts.fee ?? 0;
+  const amount = Math.round(money.amount) + fee;
+  if (amount - doc.remaining >= 1) throw new Error("手数料を足すと、書類の残りより多くなるため消し込めません");
+  // 税抜経理かは、請求書の仕訳が消費税を別の行に分けているかで決める
+  const exclusive = doc.entry.journal_entry_lines.some((l) => l.accounts?.name === "仮受消費税");
 
   if (money.kind === "payment") {
+    let undo: () => PromiseLike<unknown>;
     if (doc.invoiceId) {
-      dbFail((await db.from("payment_allocations").insert({ payment_id: money.id, invoice_id: doc.invoiceId, allocated_amount: amount })).error);
+      const { data: made, error } = await db.from("payment_allocations").insert({ payment_id: money.id, invoice_id: doc.invoiceId, allocated_amount: amount }).select("id").single();
+      dbFail(error);
+      undo = () => db.from("payment_allocations").delete().eq("id", (made as { id: string }).id);
       if (money.undecided && doc.partnerId) dbFail((await db.from("payments").update({ business_partner_id: doc.partnerId }).eq("id", money.id)).error);
     } else {
-      const done = doc.entry.metadata?.settlement?.payments ?? [];
-      await patchMetadata(db, doc.entry.id, { settlement: { payments: [...done, { id: money.id, amount }], auto: opts.auto, at: new Date().toISOString() } });
+      const settlement = doc.entry.metadata?.settlement;
+      await patchMetadata(db, doc.entry.id, {
+        settlement: { ...settlement, payments: [...(settlement?.payments ?? []), { id: money.id, amount }], auto: opts.auto, at: new Date().toISOString() },
+      });
+      undo = () => patchMetadata(db, doc.entry.id, { settlement: settlement ?? null });
     }
-    const post = await finalizePayments(db, clientId, opts.userId, [money.id], { nameHint: doc.names[0], matched: true });
-    if (post.errors.length) throw new Error(post.errors.join("\n"));
+    const post = await finalizePayments(db, clientId, opts.userId, [money.id], { nameHint: doc.names[0], matched: true, fee, exclusive });
+    if (post.errors.length) {
+      await undo();
+      if (doc.invoiceId) await db.from("invoices").update({ status: (doc.invoiceStatus ?? "issued") as "issued" }).eq("id", doc.invoiceId).eq("status", "paid");
+      throw new Error(post.errors.join("\n"));
+    }
     return money.id;
   }
 
@@ -259,13 +343,14 @@ export async function settlePairRows(db: Db, clientId: string, money: MoneyRow, 
     amount,
     doc_name: doc.names[0] ?? doc.title,
     auto: opts.auto,
+    ...(fee ? { fee } : {}),
     ...(doc.invoiceId ? { invoice_id: doc.invoiceId, invoice_status: doc.invoiceStatus ?? "issued" } : {}),
   };
   // 発行した請求書は、消し込んだ額を入金の表で数えているので、入金も作る
   if (doc.invoiceId && doc.direction === "in" && doc.partnerId) {
     const { data: payment, error } = await db
       .from("payments")
-      .insert({ client_id: clientId, business_partner_id: doc.partnerId, amount, payment_date: money.date, payment_method: "bank_transfer", memo: money.text || null })
+      .insert({ client_id: clientId, business_partner_id: doc.partnerId, amount: Math.round(money.amount), payment_date: money.date, payment_method: "bank_transfer", memo: money.text || null })
       .select("id")
       .single();
     dbFail(error);
@@ -276,6 +361,15 @@ export async function settlePairRows(db: Db, clientId: string, money: MoneyRow, 
       dbFail((await db.from("payment_allocations").insert({ payment_id: record.payment_id, invoice_id: doc.invoiceId, allocated_amount: amount })).error);
     }
     await pointEntryAt(db, entry, { accountId: doc.account.accountId, subAccountId }, record);
+    if (fee) {
+      try {
+        await addFee(db, clientId, entry.id, fee, exclusive);
+      } catch (e) {
+        await undoSettlement(db, entry.id);
+        record.payment_id = undefined;
+        throw e;
+      }
+    }
   } catch (e) {
     if (record.payment_id) await db.from("payments").delete().eq("id", record.payment_id);
     throw e;
@@ -292,10 +386,12 @@ export async function undoSettlement(db: Db, entryId: string, opts: { restoreLin
   const s = e?.metadata?.settlement;
   if (!e || !s?.doc_entry_id) return;
   if (opts.restoreLines !== false) {
+    if (e.metadata?.fee) await removeFee(db, e.id);
     // あとから人が仕訳を直していたら（直した行が無くなっていたら）、行には触らない
     if (s.line_id && s.before?.length && e.journal_entry_lines.some((l) => l.id === s.line_id)) await replaceLines(db, e.id, [s.line_id], s.before);
     const rest = { ...(e.metadata ?? {}) };
     delete rest.settlement;
+    delete rest.fee;
     dbFail((await db.from("journal_entries").update({ metadata: rest as unknown as Json }).eq("id", e.id)).error);
   }
   if (s.payment_id) dbFail((await db.from("payments").delete().eq("id", s.payment_id)).error);
@@ -347,6 +443,7 @@ export type FinalizeResult = {
  *   - 同じ日・同じ額の入金の仕訳が通帳などからもう作られていれば、作らない（二重にしない）。
  *     その入金が請求書と組んであれば、通帳の仕訳の相手（売上高など）を売掛金に直す
  *   - 取引先が決まっていない入金は、請求書と組むか取引先を選ぶまで仕訳にしない
+ * fee: 入金から引かれていた振込手数料（exclusive: 税抜経理か）。
  * matched: 請求書・証憑と組んだところか。nameHint: 取引先マスタに無い相手の名前（証憑の宛先）
  */
 export async function finalizePayments(
@@ -354,7 +451,7 @@ export async function finalizePayments(
   clientId: string,
   userId: string,
   paymentIds: string[],
-  opts: { nameHint?: string; matched?: boolean } = {}
+  opts: { nameHint?: string; matched?: boolean; fee?: number; exclusive?: boolean } = {}
 ): Promise<FinalizeResult> {
   const result: FinalizeResult = { journalsCreated: 0, invoicesPaid: 0, waiting: 0, errors: [] };
   if (paymentIds.length === 0) return result;
@@ -428,6 +525,7 @@ export async function finalizePayments(
           await pointEntryAt(db, booked, { accountId: receivableId, subAccountId }, { amount: Number(p.amount), doc_name: partnerName });
         }
         if (booked.metadata?.payment_id !== p.id) await patchMetadata(db, booked.id, { payment_id: p.id });
+        if (opts.fee) await addFee(db, clientId, booked.id, opts.fee, opts.exclusive ?? false);
       } catch (e) {
         result.errors.push(e instanceof Error ? e.message : String(e));
       }
@@ -458,7 +556,16 @@ export async function finalizePayments(
     if (lineError) {
       await db.from("journal_entries").delete().eq("id", entry.id);
       result.errors.push(`入金仕訳明細の作成エラー: ${lineError.message}`);
-    } else result.journalsCreated++;
+      continue;
+    }
+    result.journalsCreated++;
+    if (opts.fee) {
+      try {
+        await addFee(db, clientId, entry.id as string, opts.fee, opts.exclusive ?? false);
+      } catch (e) {
+        result.errors.push(e instanceof Error ? e.message : String(e));
+      }
+    }
   }
   return result;
 }

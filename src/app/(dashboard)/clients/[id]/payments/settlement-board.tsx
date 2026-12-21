@@ -16,7 +16,7 @@ import { settlePairs, undoPair, type BoardDoc, type BoardMoney, type SettlementB
 import { setPaymentPartner } from "@/actions/payments";
 import { createPartner } from "@/actions/partners";
 import { unwrap } from "@/lib/action-result";
-import type { Direction } from "@/lib/settlement";
+import { transferFee, type Direction } from "@/lib/settlement";
 import { cn, formatCurrency } from "@/lib/utils";
 import { NEW_PARTNER, type PartnerOption } from "./deposit-import";
 
@@ -86,9 +86,13 @@ export function SettlementBoardView({
     }
   }
 
-  const settle = (key: string, list: { moneyId: string; docId: string }[]) =>
+  // 選んだ入金が請求書より少し少ないだけなら、差額を振込手数料にできる
+  const fee = money && doc ? transferFee({ ...money, direction }, doc.remaining, "settle") ?? 0 : 0;
+  const [feeOff, setFeeOff] = useState(false);
+
+  const settle = (key: string, list: { moneyId: string; docId: string; fee: number }[]) =>
     run(key, async () => {
-      const r = unwrap(await settlePairs(clientId, list.map(({ moneyId, docId }) => ({ moneyId, docId }))));
+      const r = unwrap(await settlePairs(clientId, list.map((p) => ({ moneyId: p.moneyId, docId: p.docId, withFee: p.fee > 0 }))));
       if (r.done === 0) throw new Error(r.errors.join("／"));
       if (r.errors.length) setError(r.errors.join("／"));
       return `${r.done}件を消し込みました。`;
@@ -107,7 +111,7 @@ export function SettlementBoardView({
       {pairs.length > 0 && (
         <Card className="p-4 sm:p-5">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-lg font-bold text-foreground">金額が同じ組み合わせ（{pairs.length}件）</h2>
+            <h2 className="text-lg font-bold text-foreground">{direction === "in" ? "金額が合う組み合わせ" : "金額が同じ組み合わせ"}（{pairs.length}件）</h2>
             {sure.length > 1 && (
               <Button size="sm" disabled={busy !== null} onClick={() => settle("all", sure.slice(0, 50))}>
                 {busy === "all" ? <Loader2 className="size-4 animate-spin" /> : <Link2 className="size-4" />}
@@ -120,7 +124,10 @@ export function SettlementBoardView({
               <li key={p.moneyId} className="grid grid-cols-1 items-center gap-x-4 gap-y-2 py-3 sm:grid-cols-[1fr_auto_1fr_auto]">
                 <MoneyText m={p.m} />
                 <ArrowRight className="hidden size-4 text-muted-foreground sm:block" />
-                <DocText d={p.d} />
+                <div className="min-w-0">
+                  <DocText d={p.d} />
+                  {p.fee > 0 && <p className="text-sm text-foreground">差額 {formatCurrency(p.fee)} は振込手数料にします</p>}
+                </div>
                 <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                   <Badge variant={p.sure ? "success" : "default"}>{p.kind === "same" ? "同じ取引" : p.sure ? "名前も同じ" : "名前を確認"}</Badge>
                   <Button
@@ -271,7 +278,7 @@ export function SettlementBoardView({
             <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1 basis-48">{doc ? <DocText d={doc} /> : <p className="text-sm text-muted-foreground">右の{w.doc}を選ぶか、行をドラッグしてください</p>}</div>
             <div className="flex items-center gap-2">
-              <Button disabled={!money || !doc || busy !== null} onClick={() => money && doc && settle("manual", [{ moneyId: money.id, docId: doc.id }])}>
+              <Button disabled={!money || !doc || busy !== null} onClick={() => money && doc && settle("manual", [{ moneyId: money.id, docId: doc.id, fee: feeOff ? 0 : fee }])}>
                 {busy === "manual" ? <Loader2 className="size-4 animate-spin" /> : <Link2 className="size-4" />}
                 消し込む
               </Button>
@@ -288,7 +295,13 @@ export function SettlementBoardView({
               </IconButton>
             </div>
           </div>
-          {money && doc && Math.abs(money.amount - doc.remaining) >= 1 && (
+          {fee > 0 && (
+            <label className="mt-2 flex w-fit items-center gap-2 text-sm text-foreground">
+              <input type="checkbox" checked={!feeOff} onChange={(e) => setFeeOff(!e.target.checked)} />
+              差額 {formatCurrency(fee)} を振込手数料にして、請求書を入金済にする
+            </label>
+          )}
+          {money && doc && Math.abs(money.amount - doc.remaining) >= 1 && (fee === 0 || feeOff) && (
             <p className="mt-2 text-sm text-warning">
               {money.amount > doc.remaining
                 ? `${w.money}のほうが${formatCurrency(money.amount - doc.remaining)}多いため、消し込めません。`
@@ -309,7 +322,10 @@ export function SettlementBoardView({
                 <span className="min-w-0 flex-1 basis-40 break-words text-foreground">
                   {r.money} <span className="text-muted-foreground">→</span> {r.doc}
                 </span>
-                <span className="font-mono font-bold tabular-nums text-foreground">{formatCurrency(r.amount)}</span>
+                <span className="text-foreground">
+                  {r.fee > 0 && `うち手数料 ${formatCurrency(r.fee)}　`}
+                  <span className="font-mono font-bold tabular-nums">{formatCurrency(r.amount)}</span>
+                </span>
                 <span className="flex items-center gap-3">
                   {r.undo.type === "entry" && (
                     <JournalLink clientId={clientId} entryId={r.undo.id} date={r.date} className="text-primary underline underline-offset-2">

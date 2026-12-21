@@ -44,7 +44,7 @@ export type DocItem = {
 };
 
 export type PairKind = "settle" | "same";
-export type Pair = { moneyId: string; docId: string; kind: PairKind; /** 相手の名前も同じと分かっている */ sure: boolean };
+export type Pair = { moneyId: string; docId: string; kind: PairKind; /** 相手の名前も同じと分かっている */ sure: boolean; /** 差し引かれていた振込手数料（無ければ 0） */ fee: number };
 
 const isDeposit = (name: string) => /預金/.test(name);
 const OPEN_OUT = /^(買掛金|未払金|未払費用)$/;
@@ -107,6 +107,22 @@ export function inWindow(kind: PairKind, m: Pick<MoneyItem, "date" | "source">, 
   return diff >= -45 && diff <= 200;
 }
 
+/** 振込手数料とみなす差額の上限 */
+export const MAX_TRANSFER_FEE = 1100;
+/** 55円（税込）の倍数のほかに、よくある振込手数料 */
+const COMMON_FEES = new Set([99, 130, 145, 150, 160, 200, 229, 250, 300, 380, 398, 400, 430, 648]);
+
+/**
+ * 明細の額と書類の残りの差。0 = ぴったり、正の数 = 入金から引かれた振込手数料とみなせる差、null = 合わない。
+ * 手数料とみなすのは、出した請求書への振込だけ（支払いは、手数料が明細に別の行で載る）。
+ */
+export function transferFee(m: Pick<MoneyItem, "amount" | "direction" | "source">, remaining: number, kind: PairKind): number | null {
+  const gap = Math.round(remaining - m.amount);
+  if (Math.abs(remaining - m.amount) < 1) return 0;
+  if (kind !== "settle" || m.direction !== "in" || m.source !== "bank") return null;
+  return gap >= 1 && gap <= MAX_TRANSFER_FEE && gap < m.amount ? gap : null;
+}
+
 /** 名前だけで同じ相手と分かるか。カタカナと漢字のように文字が違うだけのこともあるので、違うときは null（分からない） */
 export function sameName(text: string, names: string[]): true | null {
   const a = payeeKey(text);
@@ -124,24 +140,32 @@ export function sameName(text: string, names: string[]): true | null {
 const distance = (kind: PairKind, m: MoneyItem, d: DocItem) => Math.abs(daysBetween(m.date, kind === "settle" ? d.dueDate ?? d.date : d.date));
 
 /**
- * 金額がちょうど同じ組み合わせを探す。1つの明細・1つの書類は1回だけ使う。
+ * 金額が同じ組み合わせ（入金は、振込手数料の分だけ少ないものも）を探す。1つの明細・1つの書類は1回だけ使う。
  * samePayee: 同じ相手か（true=同じ、false=違う、null=分からない）。分からないものは候補として sure=false で返す
  */
 export function findPairs(moneys: MoneyItem[], docs: DocItem[], samePayee: (m: MoneyItem, d: DocItem) => boolean | null): Pair[] {
-  const all: { m: MoneyItem; d: DocItem; kind: PairKind; sure: boolean; dist: number }[] = [];
+  const all: { m: MoneyItem; d: DocItem; kind: PairKind; sure: boolean; fee: number; dist: number }[] = [];
   for (const m of moneys) {
     for (const d of docs) {
       const kind = pairKind(m, d);
-      if (!kind || Math.abs(d.remaining - m.amount) >= 1 || !inWindow(kind, m, d)) continue;
+      const fee = kind && transferFee(m, d.remaining, kind);
+      if (!kind || fee === null || !inWindow(kind, m, d)) continue;
       const same = samePayee(m, d);
       if (same === false) continue;
+      // 名前が分からないうえに額も違うものは、手数料によくある額のときだけ候補にする
+      if (fee > 0 && !same && fee % 55 !== 0 && !COMMON_FEES.has(fee)) continue;
       // 現金で払ったと読み取った領収書は、名前まで同じときだけ候補にする（自動ではまとめない）
       const cash = d.account.accountName === "現金";
       if (cash && !same) continue;
-      all.push({ m, d, kind, sure: same === true && !cash, dist: distance(kind, m, d) });
+      all.push({ m, d, kind, sure: same === true && !cash, fee, dist: distance(kind, m, d) });
     }
   }
-  all.sort((a, b) => Number(b.sure) - Number(a.sure) || a.dist - b.dist || a.d.date.localeCompare(b.d.date) || a.m.date.localeCompare(b.m.date));
+  // 手数料の差が違う請求書がいくつもあると、どれの入金か決められないので、人に確かめてもらう
+  // （ぴったりの請求書があれば、それを先に組む）
+  for (const x of all) {
+    if (x.fee > 0 && x.sure && all.some((y) => y.m === x.m && y.fee > 0 && y.fee !== x.fee && samePayee(y.m, y.d) === true)) x.sure = false;
+  }
+  all.sort((a, b) => Number(b.sure) - Number(a.sure) || Number(a.fee > 0) - Number(b.fee > 0) || a.dist - b.dist || a.d.date.localeCompare(b.d.date) || a.m.date.localeCompare(b.m.date));
   const usedM = new Set<string>();
   const usedD = new Set<string>();
   const out: Pair[] = [];
@@ -149,7 +173,7 @@ export function findPairs(moneys: MoneyItem[], docs: DocItem[], samePayee: (m: M
     if (usedM.has(x.m.id) || usedD.has(x.d.id)) continue;
     usedM.add(x.m.id);
     usedD.add(x.d.id);
-    out.push({ moneyId: x.m.id, docId: x.d.id, kind: x.kind, sure: x.sure });
+    out.push({ moneyId: x.m.id, docId: x.d.id, kind: x.kind, sure: x.sure, fee: x.fee });
   }
   return out;
 }
@@ -160,7 +184,7 @@ export function unresolvedPairs(moneys: MoneyItem[], docs: DocItem[], samePayee:
   for (const m of moneys) {
     for (const d of docs) {
       const kind = pairKind(m, d);
-      if (!kind || d.account.accountName === "現金" || Math.abs(d.remaining - m.amount) >= 1 || !inWindow(kind, m, d)) continue;
+      if (!kind || d.account.accountName === "現金" || transferFee(m, d.remaining, kind) === null || !inWindow(kind, m, d)) continue;
       if (samePayee(m, d) === null && payeeKey(m.text).length >= 2 && d.names.some((n) => payeeKey(n).length >= 2)) out.push({ m, d });
     }
   }

@@ -69,7 +69,7 @@ describe("sameName", () => {
 
 describe("findPairs", () => {
   it("名前まで同じなら確か、金額だけなら候補", () => {
-    expect(findPairs([money()], [doc()], byName)).toEqual([{ moneyId: "m1", docId: "d1", kind: "settle", sure: true }]);
+    expect(findPairs([money()], [doc()], byName)).toEqual([{ moneyId: "m1", docId: "d1", kind: "settle", sure: true, fee: 0 }]);
     expect(findPairs([money()], [doc({ names: ["株式会社青葉工業"] })], byName)[0].sure).toBe(false);
   });
   it("違う相手と分かっていれば出さない・金額が違えば出さない", () => {
@@ -85,6 +85,39 @@ describe("findPairs", () => {
     const cash = doc({ account: L("現金", 0, 11000), date: "2026-12-24" });
     expect(findPairs([money()], [cash], byName)[0]).toMatchObject({ kind: "same", sure: false });
     expect(findPairs([money()], [{ ...cash, names: ["別の店"] }], byName)).toEqual([]);
+  });
+});
+
+describe("振込手数料が引かれた入金", () => {
+  const invoice = (p: Partial<DocItem> = {}) => doc({ direction: "in", remaining: 22000, account: L("売掛金", 22000, 0), ...p });
+  const deposit = (amount: number, p: Partial<MoneyItem> = {}) => money({ direction: "in", amount, ...p });
+
+  it("名前が同じなら、手数料の分だけ少ない入金も確かな組にする", () => {
+    expect(findPairs([deposit(21560)], [invoice()], byName)).toEqual([{ moneyId: "m1", docId: "d1", kind: "settle", sure: true, fee: 440 }]);
+    expect(findPairs([deposit(21771)], [invoice()], byName)[0]).toMatchObject({ sure: true, fee: 229 });
+  });
+  it("差が大きい・入金のほうが多い・支払いの側は、手数料とみなさない", () => {
+    expect(findPairs([deposit(20800)], [invoice()], byName)).toEqual([]);
+    expect(findPairs([deposit(22440)], [invoice()], byName)).toEqual([]);
+    expect(findPairs([money({ amount: 10560 })], [doc()], byName)).toEqual([]);
+  });
+  it("名前が分からないときは、手数料によくある額の差だけ候補に出す", () => {
+    expect(findPairs([deposit(21560)], [invoice({ names: ["株式会社青葉工業"] })], byName)[0]).toMatchObject({ sure: false, fee: 440 });
+    expect(findPairs([deposit(21563)], [invoice({ names: ["株式会社青葉工業"] })], byName)).toEqual([]);
+  });
+  it("ぴったりの請求書があれば、そちらと組む", () => {
+    const pairs = findPairs([deposit(21560)], [invoice(), invoice({ id: "d2", remaining: 21560 })], byName);
+    expect(pairs).toEqual([{ moneyId: "m1", docId: "d2", kind: "settle", sure: true, fee: 0 }]);
+  });
+  it("手数料の差が違う請求書が2枚あれば、自動では決めない", () => {
+    expect(findPairs([deposit(21560)], [invoice(), invoice({ id: "d2", remaining: 22500 })], byName)[0].sure).toBe(false);
+  });
+  it("同じ額の請求書が2枚なら、期限の近いほうと組む", () => {
+    const pairs = findPairs([deposit(21560, { date: "2026-12-30" })], [invoice({ id: "nov", dueDate: "2026-11-30" }), invoice()], byName);
+    expect(pairs[0]).toMatchObject({ docId: "d1", sure: true });
+  });
+  it("カナと漢字の違いは、手数料の差があってもAIに回す", () => {
+    expect(unresolvedPairs([deposit(21560)], [invoice({ names: ["株式会社青葉工業"] })], byName)).toHaveLength(1);
   });
 });
 

@@ -8,9 +8,9 @@ import { createAdminSupabaseClient } from "@/lib/supabase";
 import { assertClientAccess, assertClientWriter } from "@/lib/authz";
 import { fetchAllRows } from "@/lib/fetch-all";
 import { toResult, type ActionResult } from "@/lib/action-result";
-import { pairKind, type Direction, type Pair } from "@/lib/settlement";
+import { pairKind, transferFee, type Direction, type Pair } from "@/lib/settlement";
 import { autoSettle, loadSettlementData, suggestPairs, type DocRow, type MoneyRow, type UnbookedInvoice } from "@/lib/settlement-store";
-import { dbFail, patchMetadata, settlePairRows, undoSettlement, type Page, type Settlement } from "@/lib/settlement-write";
+import { dbFail, patchMetadata, removePaymentFee, settlePairRows, undoSettlement, type Page, type Settlement } from "@/lib/settlement-write";
 import { issueInvoiceWithJournal } from "./invoices";
 
 /** 画面の左側: お金の動き */
@@ -52,7 +52,10 @@ export type BoardDone = {
   date: string;
   money: string;
   doc: string;
+  /** 消し込んだ額（手数料を含む） */
   amount: number;
+  /** そのうち、入金から引かれていた振込手数料 */
+  fee: number;
 };
 
 export type SettlementBoard = { moneys: BoardMoney[]; docs: BoardDoc[]; pairs: Pair[]; done: BoardDone[] };
@@ -131,12 +134,13 @@ async function loadDone(admin: ReturnType<typeof createAdminSupabaseClient>, cli
     if (!s.doc_entry_id) continue;
     const isIn = e.source === "bank" && e.journal_entry_lines.some((l) => /預金/.test(l.accounts?.name ?? "") && (Number(l.debit_amount) || 0) > 0);
     if ((direction === "in") !== isIn) continue;
-    out.push({ undo: { type: "entry", id: e.id }, date: e.entry_date, money: e.description ?? "摘要なし", doc: s.doc_name ?? "", amount: s.amount ?? 0 });
+    out.push({ undo: { type: "entry", id: e.id }, date: e.entry_date, money: e.description ?? "摘要なし", doc: s.doc_name ?? "", amount: s.amount ?? 0, fee: s.fee ?? 0 });
   }
   if (direction === "in") {
     type P = {
       id: string;
       payment_date: string;
+      amount: number;
       memo: string | null;
       business_partners: { name: string } | null;
       payment_allocations: { id: string; allocated_amount: number; invoices: { invoice_number: string } | null }[];
@@ -145,19 +149,21 @@ async function loadDone(admin: ReturnType<typeof createAdminSupabaseClient>, cli
       (f, t) =>
         admin
           .from("payments")
-          .select("id, payment_date, memo, business_partners:business_partner_id ( name ), payment_allocations ( id, allocated_amount, invoices:invoice_id ( invoice_number ) )")
+          .select("id, payment_date, amount, memo, business_partners:business_partner_id ( name ), payment_allocations ( id, allocated_amount, invoices:invoice_id ( invoice_number ) )")
           .eq("client_id", clientId)
           .order("id")
           .range(f, t) as unknown as Page<P>
     );
     for (const d of viaDocument) {
       const p = payments.find((x) => x.id === d.id);
-      if (p) out.push({ undo: { type: "document", id: d.entry.id, paymentId: d.id }, date: p.payment_date, money: p.memo || p.business_partners?.name || "", doc: d.entry.description ?? "", amount: d.amount });
+      if (p) out.push({ undo: { type: "document", id: d.entry.id, paymentId: d.id }, date: p.payment_date, money: p.memo || p.business_partners?.name || "", doc: d.entry.description ?? "", amount: d.amount, fee: Math.max(0, d.amount - Number(p.amount)) });
     }
     for (const p of payments) {
       if (viaEntry.has(p.id)) continue;
-      for (const a of p.payment_allocations) {
-        out.push({ undo: { type: "allocation", id: a.id }, date: p.payment_date, money: p.memo || p.business_partners?.name || "", doc: `${p.business_partners?.name ?? ""} ${a.invoices?.invoice_number ?? ""}`.trim(), amount: Number(a.allocated_amount) || 0 });
+      // 入金の額より多く消し込んでいる分が、引かれていた手数料
+      const fee = Math.max(0, Math.round(p.payment_allocations.reduce((s, a) => s + (Number(a.allocated_amount) || 0), 0) - Number(p.amount)));
+      for (const [i, a] of p.payment_allocations.entries()) {
+        out.push({ undo: { type: "allocation", id: a.id }, date: p.payment_date, money: p.memo || p.business_partners?.name || "", doc: `${p.business_partners?.name ?? ""} ${a.invoices?.invoice_number ?? ""}`.trim(), amount: Number(a.allocated_amount) || 0, fee: i === 0 ? fee : 0 });
       }
     }
   }
@@ -165,7 +171,7 @@ async function loadDone(admin: ReturnType<typeof createAdminSupabaseClient>, cli
 }
 
 /** 選んだ組を消し込む。1組が失敗しても残りは続け、失敗した理由を返す */
-export async function settlePairs(clientId: string, pairs: { moneyId: string; docId: string }[]): Promise<ActionResult<{ done: number; errors: string[] }>> {
+export async function settlePairs(clientId: string, pairs: { moneyId: string; docId: string; /** 差額を振込手数料にする */ withFee?: boolean }[]): Promise<ActionResult<{ done: number; errors: string[] }>> {
   return toResult(async () => {
     const userId = await assertClientWriter(clientId);
     const admin = createAdminSupabaseClient();
@@ -185,10 +191,12 @@ export async function settlePairs(clientId: string, pairs: { moneyId: string; do
         if (!money || !doc) throw new Error("もう消し込まれているか、削除されています。画面を読み込み直してください");
         const kind = pairKind(money, doc);
         if (!kind) throw new Error("この組み合わせは消し込めません");
-        await settlePairRows(admin, clientId, money, doc, kind, { auto: false, userId });
+        const fee = p.withFee ? transferFee(money, doc.remaining, kind) : 0;
+        if (fee === null) throw new Error("この差額は、振込手数料として消し込めません（1,100円まで）");
+        await settlePairRows(admin, clientId, money, doc, kind, { auto: false, userId, fee });
         // 次の組で、残りの額や仕訳を古いまま使わない
         data.moneys = data.moneys.filter((m) => m.id !== money.id);
-        doc.remaining -= money.amount;
+        doc.remaining -= money.amount + fee;
         if (doc.remaining < 1) data.docs = data.docs.filter((d) => d.id !== doc.id);
         done++;
       } catch (e) {
@@ -205,8 +213,9 @@ export async function undoPair(clientId: string, target: UndoTarget): Promise<Ac
     await assertClientWriter(clientId);
     const admin = createAdminSupabaseClient();
     if (target.type === "allocation") {
-      const { data } = await admin.from("payment_allocations").select("id, invoice_id, payments!inner ( client_id )").eq("id", target.id).eq("payments.client_id", clientId).maybeSingle();
+      const { data } = await admin.from("payment_allocations").select("id, invoice_id, payment_id, payments!inner ( client_id )").eq("id", target.id).eq("payments.client_id", clientId).maybeSingle();
       if (!data) throw new Error("この消込は、もう取り消されています");
+      await removePaymentFee(admin, clientId, data.payment_id);
       dbFail((await admin.from("payment_allocations").delete().eq("id", target.id)).error);
       dbFail((await admin.from("invoices").update({ status: "issued" }).eq("id", data.invoice_id).eq("status", "paid")).error);
       return null;
@@ -218,6 +227,7 @@ export async function undoPair(clientId: string, target: UndoTarget): Promise<Ac
       return null;
     }
     const s = (data.metadata as { settlement?: Settlement } | null)?.settlement ?? {};
+    await removePaymentFee(admin, clientId, target.paymentId);
     const payments = (s.payments ?? []).filter((p) => p.id !== target.paymentId);
     await patchMetadata(admin, target.id, { settlement: { ...s, payments } });
     return null;

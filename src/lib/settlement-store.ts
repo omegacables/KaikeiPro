@@ -310,7 +310,7 @@ const shift = (date: string, days: number) => new Date(Date.parse(`${date}T00:00
 
 /**
  * いま入れた仕訳・入金（ids）の相手を、先に入っているものから探して突き合わせる。
- * 自動で組むのは、金額がちょうど同じで、相手の名前も同じと分かったものだけ。残りは入金消込の画面に候補として出る。
+ * 自動で組むのは、金額が同じ（入金は、振込手数料の分だけ少ないものも）で、相手の名前も同じと分かったものだけ。残りは入金消込の画面に候補として出る。
  * 失敗しても、元の登録は済んでいるので止めない。
  */
 export async function autoSettle(db: Db, clientId: string, ids: string[], userId: string): Promise<AutoSettled[]> {
@@ -349,7 +349,7 @@ export async function autoSettle(db: Db, clientId: string, ids: string[], userId
       const d = docs.find((x) => x.id === p.docId) as DocRow;
       try {
         // 1本にするときに消すのは、いま作ったほうだけ（先に入っていた仕訳は消さない）
-        const keptId = await settlePairRows(db, clientId, m, d, p.kind, { auto: true, userId, keepDoc: isNew.has(m.id) });
+        const keptId = await settlePairRows(db, clientId, m, d, p.kind, { auto: true, userId, keepDoc: isNew.has(m.id), fee: p.fee });
         out.push({ moneyId: m.id, docId: d.id, kind: p.kind, keptId, name: d.names[0] ?? d.title, amount: m.amount });
       } catch (e) {
         console.error("[settlement] 自動の消込に失敗:", e);
