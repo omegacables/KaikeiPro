@@ -14,10 +14,13 @@ import {
   formatPastEntry,
   readAiLines,
   fixConsumptionTax,
+  fixTaxCategory,
   splitConsumptionTax,
   checkStatementVoucher,
   type PastEntry,
 } from "@/lib/bank-reference";
+import { statementConfidence } from "@/lib/auto-approve";
+import { payeeKey } from "@/lib/statement-lines";
 import { listLearnedRulesForPrompt } from "./learned-rules";
 
 /** 候補の仕訳の1行 */
@@ -142,6 +145,7 @@ export async function analyzeBankCsv(
   const from = new Date(Date.parse(`${start}T00:00:00Z`) - REFERENCE_DAYS * 86_400_000).toISOString().slice(0, 10);
   type PastRow = {
     id: string;
+    needs_review: boolean;
     entry_date: string;
     description: string | null;
     journal_entry_lines: {
@@ -156,15 +160,16 @@ export async function analyzeBankCsv(
   const pastRows = await fetchAllRows<PastRow>((f, t) =>
     supabase
       .from("journal_entries")
-      .select("id, entry_date, description, journal_entry_lines ( debit_amount, credit_amount, tax_category, sort_order, accounts:account_id ( code, name ), sub_accounts:sub_account_id ( name ) )")
+      .select("id, needs_review, entry_date, description, journal_entry_lines ( debit_amount, credit_amount, tax_category, sort_order, accounts:account_id ( code, name ), sub_accounts:sub_account_id ( name ) )")
       .eq("client_id", clientId)
       .gte("entry_date", from)
       .lte("entry_date", range.to)
       .order("entry_date", { ascending: false })
       .range(f, t) as unknown as PromiseLike<{ data: PastRow[] | null; error: { message: string } | null }>
   );
-  const booked: (PastEntry & { id: string })[] = pastRows.map((e) => ({
+  const booked: (PastEntry & { id: string; needsReview: boolean })[] = pastRows.map((e) => ({
     id: e.id,
+    needsReview: e.needs_review,
     date: e.entry_date,
     description: e.description ?? "",
     lines: [...(e.journal_entry_lines ?? [])]
@@ -178,7 +183,8 @@ export async function analyzeBankCsv(
         subAccount: l.sub_accounts?.name ?? null,
       })),
   }));
-  const past = booked.filter((e) => e.date < start);
+  // 手本にするのは確かめ済みの仕訳だけ。質問待ちの仮の仕訳を手本にすると、次から仮の科目のまま確定してしまう
+  const past = booked.filter((e) => e.date < start && !e.needsReview);
   const inPeriod = booked.filter((e) => e.date >= start);
   // 税抜経理か（仮払消費税・仮受消費税の行を使っているか）。過去の仕訳が無ければ税抜経理とみなす
   // （免税事業者は消費税を分けない）
@@ -188,9 +194,9 @@ export async function analyzeBankCsv(
   const taxAccountCode = (name: string) => accounts.find((a) => a.name === name)?.code ?? null;
   const isTaxAccount = (code: string) => /仮払消費税|仮受消費税/.test(byCode.get(code)?.name ?? "");
 
-  const references = dataRows
-    .map((row, i) => {
-      const refs = pickReferences({ text: row.join(" "), amounts: amountsInRow(row) }, past);
+  const refsByRow = dataRows.map((row) => pickReferences({ text: row.join(" "), amounts: amountsInRow(row) }, past));
+  const references = refsByRow
+    .map((refs, i) => {
       return refs.length ? `行${i}:\n${refs.map((r) => `  - ${formatPastEntry(r)}`).join("\n")}` : "";
     })
     .filter(Boolean)
@@ -315,7 +321,7 @@ ${TAX_CODES}
     const amount = Math.round(Number(obj.amount ?? 0));
     const direction = obj.direction === "in" ? "in" : "out";
     const memo = String(obj.memo ?? description ?? "").trim();
-    const confidence = typeof obj.confidence === "number" ? obj.confidence : 0.5;
+    const aiConfidence = typeof obj.confidence === "number" ? obj.confidence : 0.5;
 
     if (!Number.isFinite(amount) || amount <= 0) {
       warnings.push(`${label}: 金額が不正です (${obj.amount})`);
@@ -327,7 +333,7 @@ ${TAX_CODES}
     }
 
     let problem: string | null = null;
-    let aiLines = fixConsumptionTax(readAiLines(obj.lines), (l) => isTaxAccount(l.accountCode));
+    let aiLines = fixConsumptionTax(fixTaxCategory(readAiLines(obj.lines), (l) => isTaxAccount(l.accountCode)), (l) => isTaxAccount(l.accountCode));
     if (exclusive) {
       aiLines = splitConsumptionTax(aiLines, (l) => isTaxAccount(l.accountCode), (side, amount) => {
         const code = taxAccountCode(side === "debit" ? "仮払消費税" : "仮受消費税");
@@ -355,6 +361,24 @@ ${TAX_CODES}
 
     const others = options.notDuplicateOf?.get(rowIdx);
     const alreadyBooked = findSameMoneyEntry(others ? inPeriod.filter((e) => !others.has(e.id)) : inPeriod, date, amount, direction, isMoneyAccount);
+    // 手がかり: 同じ相手の過去の仕訳か、利用者に教えてもらった学習が、この科目を使っているか
+    const mine = lines.filter((l) => !isMoneyAccount(l.accountCode) && !isTaxAccount(l.accountCode)).map((l) => l.accountCode);
+    // 摘要の欄がどれかは表によって違うので、日付・金額だけの欄を除いたどれかが合えばよい
+    const keys = dataRows[rowIdx].map((c) => payeeKey(c)).filter((k) => k.length >= 2 && !/^\d+$/.test(k));
+    const samePayee = (text: string) => {
+      const k = payeeKey(text);
+      return k.length >= 2 && keys.some((x) => x === k || x.includes(k) || k.includes(x));
+    };
+    const hasEvidence =
+      refsByRow[rowIdx].some((r) => samePayee(r.description) && r.lines.some((l) => mine.includes(l.accountCode))) ||
+      learnedForPrompt.some((r) => samePayee(r.signal) && [r.debit?.code, r.credit?.code].some((c) => c && mine.includes(String(c).trim())));
+    const confidence = statementConfidence({
+      confidence: aiConfidence,
+      amount,
+      accountNames: lines.map((l) => l.accountName),
+      hasSubAccount: lines.some((l) => l.subAccountId),
+      hasEvidence,
+    });
     suggestions.push({ rowIdx, date, description, amount, direction, memo, confidence, lines, problem, alreadyBooked });
   }
 

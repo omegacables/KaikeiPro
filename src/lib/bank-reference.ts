@@ -169,6 +169,22 @@ export type VoucherLine = {
 };
 
 /**
+ * 消費税の行があるのに、費用・収益の行の税区分が「不課税」「非課税」や空になっているのを直す。
+ * 消費税の額が10%（または軽減8%）の計算と合っているときだけ、その税率の課税の区分にする。
+ */
+export function fixTaxCategory<T extends { debit: number; credit: number; taxCategory: string | null }>(lines: T[], isTaxLine: (l: T) => boolean): T[] {
+  const taxLines = lines.filter(isTaxLine);
+  if (taxLines.length !== 1) return lines;
+  const side = taxLines[0].debit > 0 ? "debit" : "credit";
+  const bases = lines.filter((l) => !isTaxLine(l) && l[side] > 0);
+  if (bases.length !== 1 || (taxCategoryInfo(bases[0].taxCategory)?.rate ?? 0) > 0) return lines;
+  const gross = bases[0][side] + taxLines[0][side];
+  const near = (pct: number) => Math.abs(Math.floor((gross * pct) / (100 + pct)) - taxLines[0][side]) <= 1;
+  const code = near(10) ? (side === "debit" ? "purchase_10" : "sales_10") : near(8) ? (side === "debit" ? "purchase_08_reduced" : "sales_08_reduced") : null;
+  return code ? lines.map((l) => (l === bases[0] ? { ...l, taxCategory: code } : l)) : lines;
+}
+
+/**
  * 税抜経理の消費税を計算し直す（AIは割り算の端数をまちがえて、1円ずれることがある）。
  * 税区分の付いた行が1つと、仮払消費税・仮受消費税の行が1つだけの、いちばん多い形のときだけ直す。
  * 消費税 = 税込の額 × 税率 ÷（1 + 税率）の1円未満切り捨て。税込の合計は変えない。

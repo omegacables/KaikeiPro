@@ -1,5 +1,20 @@
 import { describe, it, expect } from "vitest";
-import { cleanQuestion, documentReviewReasons, decideStatementRow } from "./auto-approve";
+import { cleanQuestion, documentReviewReasons, decideStatementRow, statementConfidence } from "./auto-approve";
+
+describe("statementConfidence", () => {
+  const base = { confidence: 0.9, amount: 50000, accountNames: ["売上高", "普通預金"], hasSubAccount: false, hasEvidence: false };
+  it("帳簿に記録の無い相手を、売掛金・買掛金で決めつけない", () => {
+    expect(statementConfidence({ ...base, accountNames: ["買掛金", "普通預金"] })).toBe(0.4);
+    expect(statementConfidence({ ...base, accountNames: ["買掛金", "普通預金"], hasSubAccount: true })).toBe(0.9);
+    expect(statementConfidence({ ...base, accountNames: ["買掛金", "普通預金"], hasEvidence: true })).toBe(0.9);
+  });
+  it("手がかりの無い100万円以上は聞く（ATMの出し入れは聞かない）", () => {
+    expect(statementConfidence({ ...base, amount: 3947000 })).toBe(0.4);
+    expect(statementConfidence({ ...base, amount: 3947000, hasEvidence: true })).toBe(0.9);
+    expect(statementConfidence({ ...base, amount: 1500000, accountNames: ["現金", "普通預金"] })).toBe(0.9);
+    expect(statementConfidence(base)).toBe(0.9);
+  });
+});
 
 describe("cleanQuestion", () => {
   it("「null」「なし」という文字は質問なしとみなす", () => {

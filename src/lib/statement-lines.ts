@@ -33,6 +33,15 @@ export function compareLines(a: LineIdentity, b: LineIdentity): "same" | "differ
   return "unknown";
 }
 
+/**
+ * 画面の写しの端で金額が切れて読めなかった行（金額0）が、ほかの明細書の読めている行と同じ取引か。
+ * 金額ではくらべられないので、日付と秒までの時刻が同じときだけ同じとみなす。
+ */
+export function isCutOffCopy(cut: LineIdentity, full: LineIdentity): boolean {
+  const t = timeInText(cut.dateText);
+  return cut.amount === 0 && full.amount !== 0 && !!cut.date && cut.date === full.date && !!t && t.length === 8 && t === timeInText(full.dateText);
+}
+
 export type StatementSummary = {
   from: string | null;
   to: string | null;
@@ -83,4 +92,22 @@ export function statementPeriod(s: StatementSummary): string {
   const f = (d: string) => d.replace(/-/g, "/");
   if (!s.from || !s.to) return "日付なし";
   return s.from === s.to ? f(s.from) : `${f(s.from)}〜${f(s.to)}`;
+}
+
+const SMALL_KANA: Record<string, string> = { ァ: "ア", ィ: "イ", ゥ: "ウ", ェ: "エ", ォ: "オ", ッ: "ツ", ャ: "ヤ", ュ: "ユ", ョ: "ヨ", ヮ: "ワ" };
+
+/**
+ * 通帳の摘要から、同じ相手かをくらべるための鍵を作る。
+ * 同じ相手でも「カ）エンコネクト」「カ) エンコネクト」「アンドゥレン」「アンドウ レン」のように表記がゆれるので、
+ * 空白・会社の種類・小さいカナの違いをなくす。
+ */
+export function payeeKey(description: string | null | undefined): string {
+  return (description ?? "")
+    .normalize("NFKC")
+    .replace(/[ァィゥェォッャュョヮ]/g, (c) => SMALL_KANA[c])
+    .replace(/振込|振替|フリコミ/g, "")
+    .replace(/株式会社|有限会社|合同会社|カブシキガイシヤ|ユウゲンガイシヤ|ゴウドウガイシヤ/g, "")
+    .replace(/(^|\s)(カ|ユ|ド|ゼイ|シヤ)\)|\((カ|ユ|ド|ゼイ|シヤ)\)?(?=\s*$)/g, "")
+    .replace(/[\s・.,、\-ー_/()]/g, "")
+    .toLowerCase();
 }

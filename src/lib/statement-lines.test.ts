@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { compareLines, timeInText, summarizeStatement, statementState, statementTitle, statementPeriod } from "./statement-lines";
+import { compareLines, isCutOffCopy, payeeKey, timeInText, summarizeStatement, statementState, statementTitle, statementPeriod } from "./statement-lines";
 
 const a = { date: "2023-09-01", amount: 4906, balance: null, dateText: "2023/09/01 11:40:27" };
 
@@ -20,6 +20,16 @@ describe("compareLines", () => {
     expect(compareLines(a, { ...a, amount: -4906 })).toBe("different");
     expect(compareLines(a, { ...a, date: "2023-09-02" })).toBe("different");
     expect(compareLines({ ...a, date: null }, a)).toBe("unknown");
+  });
+});
+
+describe("isCutOffCopy", () => {
+  it("端で金額が切れた行は、時刻が秒まで同じ行の写しとみなす", () => {
+    const cut = { ...a, amount: 0 };
+    expect(isCutOffCopy(cut, a)).toBe(true);
+    expect(isCutOffCopy(cut, { ...a, dateText: "2023/09/01 11:40:28" })).toBe(false);
+    expect(isCutOffCopy({ ...cut, dateText: "2023/09/01" }, { ...a, dateText: "2023/09/01" })).toBe(false);
+    expect(isCutOffCopy(a, a)).toBe(false);
   });
 });
 
@@ -53,5 +63,19 @@ describe("明細書のまとめ", () => {
     expect(statementTitle("bank", "三井住友銀行")).toBe("三井住友銀行の明細");
     expect(statementTitle("bank", null)).toBe("銀行明細");
     expect(statementTitle(undefined)).toBe("明細書");
+  });
+});
+
+describe("payeeKey", () => {
+  it("表記がゆれても、同じ相手は同じ鍵になる", () => {
+    const same = (...xs: string[]) => expect(new Set(xs.map(payeeKey)).size, xs.join(" / ")).toBe(1);
+    same("振込 アンドウレン", "振込 アンドゥレン", "振込 アンドウ レン");
+    same("振込 カ）エンコネクト", "振込 カ) エンコネクト", "振込 カブシキガイシャ エンコネクト");
+    same("振込 エヌジエイエム（ド", "振込 エヌジエイエム (ド", "振込 エヌジエイエムゴウドウガイシヤ", "振込 エヌジエイエムゴウドウガイシャ");
+    same("振込 ゼイ）タックスイレブン", "振込 ゼイ) タツクスイレブン");
+  });
+  it("違う相手は違う鍵になる", () => {
+    expect(payeeKey("振込 アンドウレン")).not.toBe(payeeKey("振込 アンドウマサヒロ"));
+    expect(payeeKey("振込手数料")).not.toBe(payeeKey("ATM手数料"));
   });
 });

@@ -32,6 +32,7 @@ import { isEntertainmentKind, perPersonLimit } from "@/lib/entertainment";
 import { chunk, classifyTable, reviewQuestionFor, statementLinesToTable, INBOX_JOURNAL_BATCH, type InboxReason, type TableKind } from "@/lib/inbox";
 import { TAX_CATEGORY_LIST, sanitizeTaxCategory, alignTransitionTaxCategory } from "@/lib/tax-category";
 import { splitConsumptionTax } from "@/lib/bank-reference";
+import { payeeKey } from "@/lib/statement-lines";
 import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
 import type { OcrResult } from "@/types/index";
 import type { Json } from "@/types/database";
@@ -403,7 +404,7 @@ async function loadJournal(entryId: string): Promise<InboxItemDetail["journal"]>
 
 async function setInboxItemStatusImpl(itemId: string, status: "open" | "resolved" | "dismissed"): Promise<void> {
   const db = await createServerSupabaseClient();
-  const { data: item } = await db.from("ai_inbox_items").select("id, receipt_id, journal_entry_id").eq("id", itemId).maybeSingle();
+  const { data: item } = await db.from("ai_inbox_items").select("id, client_id, kind, receipt_id, journal_entry_id").eq("id", itemId).maybeSingle();
   if (!item) throw new Error("要確認の項目が見つかりません");
   const { error } = await db
     .from("ai_inbox_items")
@@ -413,6 +414,7 @@ async function setInboxItemStatusImpl(itemId: string, status: "open" | "resolved
   // 「このままでよい」は、仕訳を確かめたことにする
   if (status !== "open") {
     if (item.journal_entry_id) await confirmJournal(db, item.journal_entry_id as string);
+    if (item.kind === "statement" && item.journal_entry_id) await applyToSamePayee(await assertClientAccess(item.client_id as string), item.journal_entry_id as string);
     if (item.receipt_id) await clearCountCheck(item.receipt_id as string);
   }
 }
@@ -421,6 +423,81 @@ async function setInboxItemStatusImpl(itemId: string, status: "open" | "resolved
 async function confirmJournal(db: Db, entryId: string): Promise<void> {
   await db.from("journal_entries").update({ needs_review: false }).eq("id", entryId);
   await db.from("journal_entries").update({ status: "confirmed" }).eq("id", entryId).eq("status", "draft");
+}
+
+/**
+ * 通帳・カードの行の質問に答えてもらったら、同じ相手・同じ向き（入金か出金か）で要確認のままの仕訳にも、同じ科目を反映する。
+ * 同じ相手への振込が何件もあるとき、1件ずつ聞かないようにするため。反映した件数を返す。
+ */
+async function applyToSamePayee(clientId: string, entryId: string): Promise<number> {
+  const admin = createAdminSupabaseClient();
+  type Row = { amount: number; description: string; journal_entry_id: string; journal_entries: { entry_date: string; needs_review: boolean } };
+  const { data: own } = await admin.from("statement_lines").select("amount, description").eq("client_id", clientId).eq("journal_entry_id", entryId).maybeSingle();
+  if (!own) return 0;
+  const key = payeeKey(own.description as string);
+  if (key.length < 2) return 0;
+  const { data } = await admin
+    .from("statement_lines")
+    .select("amount, description, journal_entry_id, journal_entries:journal_entry_id!inner ( entry_date, needs_review )")
+    .eq("client_id", clientId)
+    .eq("status", "journalized")
+    .eq("journal_entries.needs_review", true);
+  const same = ((data ?? []) as unknown as Row[]).filter(
+    (r) => r.journal_entry_id !== entryId && Math.sign(r.amount) === Math.sign(own.amount as number) && payeeKey(r.description) === key
+  );
+  if (same.length === 0) return 0;
+
+  // 答えてもらった仕訳の形: 預金（未払金）の行・相手の科目の行1つ・あれば消費税の行
+  const model = await currentJournalLines(admin as unknown as Db, entryId);
+  const { data: taxAccounts } = await admin.from("accounts").select("id, name").in("name", ["仮払消費税", "仮受消費税"]).or(`client_id.eq.${clientId},client_id.is.null`);
+  const idByName = new Map((taxAccounts ?? []).map((a) => [a.name as string, a.id as string]));
+  const taxIds = new Set(idByName.values());
+  const total = Math.abs(own.amount as number);
+  const money = model.find((l) => (Number(own.amount) > 0 ? l.debit_amount : l.credit_amount) === total);
+  const others = model.filter((l) => l !== money && !taxIds.has(l.account_id));
+  const split = model.some((l) => taxIds.has(l.account_id));
+  // 何行にも分かれた仕訳（給与など）は、金額の分け方が1件ごとに違うのでまとめて反映できない。次の1件を聞く
+  if (!money || others.length !== 1) {
+    await askNext(clientId, same[0], Number(own.amount) > 0);
+    return 0;
+  }
+  let done = 0;
+  for (const r of same) {
+    const amount = Math.abs(r.amount);
+    const put = (l: DraftLine): DraftLine => ({ ...l, debit_amount: l.debit_amount > 0 ? amount : 0, credit_amount: l.credit_amount > 0 ? amount : 0 });
+    const base = { ...put(others[0]), tax_category: alignTransitionTaxCategory(others[0].tax_category, r.journal_entries.entry_date) as DraftLine["tax_category"] };
+    const lines = split ? splitTax([base, put(money)], idByName) : [base, put(money)];
+    try {
+      await updateJournalEntryWithLines(r.journal_entry_id, { entry_date: r.journal_entries.entry_date, description: r.description, needs_review: false, status: "confirmed" }, lines);
+      done++;
+    } catch (e) {
+      console.error("[ai-inbox] 同じ相手への反映に失敗:", e instanceof Error ? e.message : e);
+    }
+  }
+  return done;
+}
+
+/** 同じ相手の、まだ聞いていない次の1件を要確認ボックスに出す */
+async function askNext(clientId: string, r: { amount: number; description: string; journal_entry_id: string; journal_entries: { entry_date: string } }, deposit: boolean): Promise<void> {
+  const db = await createServerSupabaseClient();
+  const {
+    data: { user },
+  } = await db.auth.getUser();
+  const { data: line } = await db.from("statement_lines").select("receipt_id, receipts ( original_filename )").eq("journal_entry_id", r.journal_entry_id).maybeSingle();
+  const question = `${r.journal_entries.entry_date.replace(/-/g, "/")} の「${r.description}」${Math.abs(r.amount).toLocaleString()}円 の${deposit ? "入金" : "出金"}も、同じ内容ですか？ 違うときは何のお金か教えてください。`;
+  await db.from("ai_inbox_items").insert({
+    client_id: clientId,
+    kind: "statement",
+    reason: "low_confidence",
+    title: deposit ? "入金の内容" : "出金の内容",
+    question,
+    options: ["同じ内容です"] as unknown as Json,
+    messages: [{ role: "ai", text: question, at: new Date().toISOString() }] as unknown as Json,
+    receipt_id: (line?.receipt_id as string | undefined) ?? null,
+    journal_entry_id: r.journal_entry_id,
+    file_name: (line as unknown as { receipts?: { original_filename: string | null } | null } | null)?.receipts?.original_filename ?? null,
+    created_by: user?.id ?? null,
+  });
 }
 
 /**
@@ -800,6 +877,10 @@ ${answer}
     }
   }
   if (resolved && journalEntryId) await confirmJournal(db, journalEntryId);
+  if (resolved && journalEntryId && item.kind === "statement") {
+    const n = await applyToSamePayee(clientId, journalEntryId);
+    if (n > 0) notes.push(`同じ相手のほか${n}件にも、同じ内容で反映しました。`);
+  }
   if (resolved && item.receiptId && item.kind === "receipt") await clearCountCheck(item.receiptId);
 
   if (notes.length) reply = `${reply}\n${notes.join("\n")}`;

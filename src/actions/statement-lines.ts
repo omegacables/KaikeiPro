@@ -9,7 +9,7 @@ import { resolveClientIdForRecord, assertClientAccess } from "@/lib/authz";
 import { fetchAllRows } from "@/lib/fetch-all";
 import { statementLinesToTable } from "@/lib/inbox";
 import { decideStatementRow } from "@/lib/auto-approve";
-import { compareLines, summarizeStatement, statementState, type LineIdentity, type SummaryLine } from "@/lib/statement-lines";
+import { compareLines, isCutOffCopy, payeeKey, summarizeStatement, statementState, type LineIdentity, type SummaryLine } from "@/lib/statement-lines";
 import { analyzeBankCsv } from "./bank-csv-ai";
 import { importJournalEntries, type JournalImportVoucher } from "./journals";
 import { reconcileBankDeposits } from "./deposit-csv-ai";
@@ -374,7 +374,19 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
   const others = (othersRaw ?? []) as Other[];
   const todo: Row[] = [];
   const notDuplicateOf = new Map<number, Set<string>>();
+  const exclude = async (line: { id: string; raw_data: unknown }, originalId: string) => {
+    await admin
+      .from("statement_lines")
+      .update({ status: "ignored", raw_data: { ...((line.raw_data as RawLine | null) ?? {}), auto_note: "ほかの明細書と同じ取引のため除外しました", duplicate_of: originalId } as unknown as Json })
+      .eq("id", line.id);
+  };
   for (const line of lines) {
+    const cutOff = others.find((o) => o.receipt_id !== receiptId && isCutOffCopy(identityOf(line), identityOf(o)));
+    if (cutOff) {
+      await exclude(line, cutOff.id);
+      result.duplicates++;
+      continue;
+    }
     if (!line.line_date || !line.amount) {
       await hold(line, !line.line_date ? "日付が読み取れませんでした" : "金額が読み取れませんでした");
       continue;
@@ -382,10 +394,7 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
     const cmp = others.map((o) => ({ o, c: compareLines(identityOf(line), identityOf(o)) }));
     const same = cmp.find((x) => x.c === "same" && x.o.receipt_id !== receiptId);
     if (same) {
-      await admin
-        .from("statement_lines")
-        .update({ status: "ignored", raw_data: { ...((line.raw_data as RawLine | null) ?? {}), auto_note: "ほかの明細書と同じ取引のため除外しました", duplicate_of: same.o.id } as unknown as Json })
-        .eq("id", line.id);
+      await exclude(line, same.o.id);
       result.duplicates++;
       continue;
     }
@@ -446,6 +455,18 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
     if (vouchers.length > 0) {
       const res = await importJournalEntries(clientId, vouchers, { source: kind, cardAccountId, auto: true });
       const idOf = new Map(res.entries.map((e) => [e.index, e.id]));
+      // 同じ相手への質問がもう出ていれば、新しく聞かない（答えは同じ相手の行にまとめて反映する。ai-inbox.ts）
+      const asked = new Set<string>();
+      if (meta.some((m) => m.review)) {
+        const { data: open } = await admin
+          .from("ai_inbox_items")
+          .select("title, journal_entries:journal_entry_id ( description )")
+          .eq("client_id", clientId)
+          .eq("kind", "statement")
+          .eq("status", "open");
+        for (const o of (open ?? []) as unknown as { title: string | null; journal_entries: { description: string | null } | null }[])
+          asked.add(`${o.title}:${payeeKey(o.journal_entries?.description)}`);
+      }
       for (const [i, m] of meta.entries()) {
         const entryId = idOf.get(i);
         if (!entryId) {
@@ -458,13 +479,17 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
         }
         result.review++;
         const deposit = m.line.direction === "deposit";
+        const title = deposit ? "入金の内容" : "出金の内容";
+        const groupKey = `${title}:${payeeKey(m.line.description)}`;
+        if (asked.has(groupKey)) continue;
+        asked.add(groupKey);
         const yen = `${Math.abs(m.line.amount).toLocaleString()}円`;
-        const question = `${(m.line.line_date as string).replace(/-/g, "/")} の「${m.line.description || "摘要なし"}」${yen} の${deposit ? "入金は、何のお金ですか？（例:「売上の入金」「社長が立て替えた分」）" : "出金は、何の支払いですか？（例:「外注費」「社長への返済」）"}`;
+        const question = `${(m.line.line_date as string).replace(/-/g, "/")} の「${m.line.description || "摘要なし"}」${yen} の${deposit ? "入金は、何のお金ですか？（例:「売上の入金」「社長が立て替えた分」）" : "出金は、何の支払いですか？（例:「外注費」「社長への返済」）"}同じ相手の${deposit ? "入金" : "出金"}がほかにもあれば、答えをまとめて反映します。`;
         const { error: itemErr } = await db.from("ai_inbox_items").insert({
           client_id: clientId,
           kind: "statement",
           reason: "low_confidence",
-          title: deposit ? "入金の内容" : "出金の内容",
+          title,
           question,
           options: (deposit ? ["売上の入金です", "社長が入れたお金です"] : ["外注費です", "社長への支払いです"]) as unknown as Json,
           messages: [{ role: "ai", text: question, at: new Date().toISOString() }] as unknown as Json,
@@ -481,6 +506,24 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
         .filter((m, i) => kind === "bank" && !m.review && m.line.direction === "deposit" && idOf.has(i))
         .map((m) => ({ date: m.line.line_date as string, amount: m.line.amount, description: m.line.description }));
       if (deposits.length > 0) await reconcileBankDeposits(clientId, deposits).catch((e) => console.error("[statement-lines] 入金消込に失敗:", e));
+    }
+  }
+
+  // 先に取り込んだ明細書の端で金額が切れていた行は、この明細書で読めた行の写しなら除外する
+  if (dates.length) {
+    const { data: cut } = await admin
+      .from("statement_lines")
+      .select("id, receipt_id, line_date, amount, balance_after, raw_data")
+      .eq("client_id", clientId)
+      .eq("status", "pending")
+      .eq("amount", 0)
+      .neq("receipt_id", receiptId)
+      .in("line_date", dates);
+    for (const c of cut ?? []) {
+      const full = lines.find((l) => isCutOffCopy(identityOf(c), identityOf(l)));
+      if (!full) continue;
+      await exclude(c, full.id);
+      await refreshStatementStatus(c.receipt_id as string);
     }
   }
 

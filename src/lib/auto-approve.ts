@@ -45,6 +45,22 @@ export function documentReviewReasons(o: DocumentForReview | null | undefined): 
   return out;
 }
 
+/** 手がかり（過去の似た仕訳・学習）の無い相手との取引で、この額以上なら一度は聞く。まちがえたときの影響が大きいため */
+export const ASK_AMOUNT = 1_000_000;
+
+/**
+ * 通帳の行の自信を、帳簿の手がかりから下げるか。
+ *   - 売掛金・買掛金は、その相手の記録が帳簿にあるときだけ使える（無いのに減らすと残高がマイナスになる）
+ *   - 手がかりの無い相手との大きな取引は、売上・外注費などと決めつけない（現金の出し入れは除く）
+ */
+export function statementConfidence(p: { confidence: number; amount: number; accountNames: string[]; hasSubAccount: boolean; hasEvidence: boolean }): number {
+  const low = Math.min(p.confidence, 0.4);
+  if (p.hasEvidence) return p.confidence;
+  if (!p.hasSubAccount && p.accountNames.some((n) => n === "売掛金" || n === "買掛金")) return low;
+  if (p.amount >= ASK_AMOUNT && !p.accountNames.includes("現金")) return low;
+  return p.confidence;
+}
+
 /**
  * 通帳・カード明細の1行を、どう扱うか。
  *   confirm: 仕訳にして確認済にする
