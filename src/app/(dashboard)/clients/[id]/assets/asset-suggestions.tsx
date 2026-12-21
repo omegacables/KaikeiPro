@@ -201,7 +201,7 @@ export function AssetSuggestions({ clientId, canWrite, onRegistered }: { clientI
               <p className="mt-2 text-sm text-muted-foreground">
                 {s.booked ? `仕訳はもう「${s.currentAccount}」です。台帳に載せます。` : `仕訳の科目を「${s.currentAccount}」から「${account}」に直します。`}
                 {` ${method.label}：${method.note}。`}
-                {s.usefulLife ? `耐用年数は「${s.kindLabel}」の${s.usefulLife}年です。` : "耐用年数を入れてください。"}
+                {s.usefulLife ? `耐用年数は「${s.kindLabel}」の${s.usefulLife}年です。` : "何を買ったかを確かめて、資産名と耐用年数を入れてください（パソコン・タブレットは4年）。"}
               </p>
             </li>
           );
