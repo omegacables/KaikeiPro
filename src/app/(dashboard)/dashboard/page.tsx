@@ -13,6 +13,8 @@ import { getInvoiceStatusByClient, getPayableStatusByClient } from "@/actions/in
 import { getBalanceSummary, type BalanceSummary } from "@/actions/ledgers";
 import { getExecutiveSummary, type ExecutiveSummary, type MonthPoint } from "@/actions/executive-summary";
 import { formatDate, formatCurrency } from "@/lib/utils";
+import { useAuth } from "@/components/providers/auth-provider";
+import { IncomeSummary } from "@/components/dashboard/income-summary";
 
 const EMPTY_BALANCE: BalanceSummary = {
   accountBalances: [],
@@ -181,11 +183,13 @@ export default function DashboardPage() {
   // 残高表示用のクライアント選択
   const { data: clients } = useData(getClients, []);
   const [selectedClient, setSelectedClient] = useState<string>("");
+  // 顧問先のユーザーは、メニューで選んでいる会社を出す（一覧の1番目だと、別の会社の数字が出てしまう）
+  const { user, loading: authLoading } = useAuth();
   useEffect(() => {
-    if (!selectedClient && clients.length > 0) {
-      setSelectedClient(clients[0].id);
+    if (!selectedClient && clients.length > 0 && !authLoading) {
+      setSelectedClient(clients.find((c) => c.id === user?.clientId)?.id ?? clients[0].id);
     }
-  }, [clients, selectedClient]);
+  }, [clients, selectedClient, authLoading, user?.clientId]);
 
   const {
     data: balance,
@@ -231,9 +235,12 @@ export default function DashboardPage() {
       <div>
         <h1 className="text-2xl font-bold text-foreground">ダッシュボード</h1>
         <p className="text-muted-foreground text-sm mt-1">
-          対応が必要な証憑・決算をまとめて確認できます。
+          今月の収支と、対応が必要な証憑・決算をまとめて確認できます。
         </p>
       </div>
+
+      {/* 今月の収支。会社の様子がひと目で分かるよう、いちばん上に出す */}
+      {clients.length > 0 && <IncomeSummary clientId={selectedClient} clients={clients} onSelectClient={setSelectedClient} />}
 
       <div className="grid gap-4 lg:grid-cols-3 max-w-6xl items-stretch">
         {/* 未処理の作業。

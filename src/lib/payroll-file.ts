@@ -8,7 +8,7 @@
  */
 
 import { excelCellToString, parseCsv } from "./parse-tabular";
-import { gridFromPositionedText } from "./payroll-import";
+import { cellsFromPositionedText, type PositionedCell } from "./payroll-import";
 
 export type PayrollFileKind = "text" | "excel" | "pdf" | "image" | "unsupported";
 
@@ -58,18 +58,18 @@ export async function gridsFromExcel(buffer: ArrayBuffer): Promise<{ sheet: stri
   });
 }
 
-/** 文字の入ったPDFのページごとの grid。文字が無ければ空の配列 */
-export async function gridsFromPdf(bytes: Uint8Array): Promise<string[][][]> {
+/** 文字の入ったPDFの、ページごとの行×セル（横の位置つき）。文字が無いページは空の配列 */
+export async function cellsFromPdf(bytes: Uint8Array): Promise<PositionedCell[][][]> {
   const { getDocumentProxy } = await import("unpdf");
   const pdf = await getDocumentProxy(bytes);
-  const pages: string[][][] = [];
+  const pages: PositionedCell[][][] = [];
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
     const tc = await page.getTextContent();
     const items = (tc.items as { str?: string; transform?: number[]; width?: number }[])
       .filter((it) => typeof it.str === "string" && it.transform)
       .map((it) => ({ str: it.str!, x: it.transform![4], y: it.transform![5], width: it.width ?? 0 }));
-    pages.push(gridFromPositionedText(items));
+    pages.push(cellsFromPositionedText(items));
   }
   return pages;
 }

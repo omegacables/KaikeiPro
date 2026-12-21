@@ -11,6 +11,7 @@ import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { Repeat, Plus, Trash2, Loader2, Pencil, X, Search, Check, Pause, AlertTriangle, Info } from "lucide-react";
+import { StatementDuplicateNotice } from "@/components/journal/statement-duplicate-notice";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -1185,6 +1186,7 @@ function GenerationResult({ result, clientId }: { result: RecurringGenerationRes
       ) : (
         <p className="font-bold text-foreground">作った仕訳はありません。</p>
       )}
+      <StatementDuplicateNotice clientId={clientId} items={result.duplicates} />
       {already.length > 0 && (
         <div>
           <p className="text-xs font-bold text-muted-foreground">作成済みのため作らなかった月</p>

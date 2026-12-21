@@ -35,6 +35,9 @@
   --color-destructive: #b91c1c; /* 背景 5.68:1 / カード 6.47:1 */
   --color-destructive-foreground: #ffffff;
   --color-warning: #a04607; /* 背景 5.46:1 / カード 6.22:1 */
+  /* グラフの色（収入・支出）。色の見え方が違う人でも見分けられる組み合わせを検査して選んだもの。文字には使わない */
+  --color-chart-income: #6c992f;
+  --color-chart-expense: #3b6fd8;
   --color-warning-foreground: #ffffff;
   --color-success: #4f6913; /* 背景 5.48:1 / カード 6.25:1 */
   --color-success-foreground: #ffffff;
@@ -97,6 +100,8 @@ html[data-theme="dark"] {
   --color-destructive: #fca5a5; /* 背景 10.03:1 / カード 6.99:1 */
   --color-destructive-foreground: #450a0a; /* 8.51:1 */
   --color-warning: #f59e0b; /* 背景 8.86:1 / カード 6.18:1 */
+  --color-chart-income: #6f9a2e;
+  --color-chart-expense: #5b86e6;
   --color-warning-foreground: #0f0f1a;
   --color-success: #84cc16; /* 背景 9.63:1 / カード 6.71:1 */
   --color-success-foreground: #0f0f1a;

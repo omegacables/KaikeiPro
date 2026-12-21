@@ -16,6 +16,7 @@ import { assertClientAccess } from "@/lib/authz";
 import { sanitizeTaxCategory, taxCategoryAllowed, taxCategoryInfo } from "@/lib/tax-category";
 import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { fetchAllRows } from "@/lib/fetch-all";
+import { loadStatementDuplicates, type StatementDuplicate } from "@/lib/statement-duplicates";
 import { toJstDate } from "@/lib/fiscal";
 import {
   END_OF_MONTH,
@@ -461,6 +462,8 @@ export type RecurringGenerationResult = {
   failed: { recurringId: string; name: string; month: string | null; message: string }[];
   /** 上限に達して今回は作らなかった件数（もう一度押すと続きを作る） */
   remaining: number;
+  /** 作った仕訳と二重かもしれない、通帳・カードの明細から作った仕訳 */
+  duplicates: StatementDuplicate[];
 };
 
 /**
@@ -494,7 +497,7 @@ export async function generateRecurringJournals(
   if (error) throw new Error(error.message);
   const rows = data ?? [];
 
-  const result: RecurringGenerationResult = { through, created: [], skipped: [], failed: [], remaining: 0 };
+  const result: RecurringGenerationResult = { through, created: [], skipped: [], failed: [], remaining: 0, duplicates: [] };
   if (rows.length === 0) return result;
 
   const [createdMonths, locked] = await Promise.all([
@@ -600,6 +603,12 @@ export async function generateRecurringJournals(
   // 科目と摘要から税区分を補う・直す（ほかの自動作成の処理と同じ）
   const ids = result.created.map((c) => c.entryId);
   await classifyEntryLines(db, ids).catch((e) => console.error("[recurring-journals] 税区分の判別に失敗:", e));
+
+  // 通帳・カードの明細を先に取り込んでいると、同じ支払いがもう仕訳になっていることがある（作るのは止めず、知らせる）
+  result.duplicates = await loadStatementDuplicates(db, clientId, ids).catch((e) => {
+    console.error("[recurring-journals] 二重の確かめに失敗:", e);
+    return [];
+  });
 
   return result;
 }

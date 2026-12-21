@@ -7,6 +7,7 @@
  *   横型（台帳）: 見出し行に「氏名・基本給・総支給額・所得税…」が並び、1行が1人
  *   縦型（明細・賃金台帳）: 1列目に項目名が並び、右の列に金額。
  *                          金額の列が1つなら1人分（給与明細）、複数なら列ごとに1人（または1か月）
+ *   段型（明細）: 「基本給・残業手当…」の行のすぐ下に金額の行が並ぶ。市販の明細書・Excelのひな形に多い
  *
  * 項目名は言い方が多いので、意味ごとにまとめて見分ける（社会保険料・介護保険・その他の控除など）。
  * 合計（総支給額・控除合計・差引支給額）はファイルの値が無ければ計算し、あれば突き合わせて食い違いを知らせる。
@@ -68,6 +69,8 @@ export function classifyLabel(raw: string): Field | null {
   if (!s) return null;
   if (/^(支給|支給項目|支給の部|支給額)$/.test(s)) return "section_earning";
   if (/^(控除|控除項目|控除の部|控除額)$/.test(s)) return "section_deduction";
+  // 参考の欄（差引支給額の内訳・税金の計算のもと）。金額として数えると二重になる
+  if (/^(振込|現金|銀行)支給額$|課税対象額|課税支給/.test(s)) return "ignore";
   if (/差引|手取|振込額|振込金額|実支給|支払金額/.test(s)) return "net";
   if (/控除(額)?(合計|計)|総控除|控除総額/.test(s)) return "deduction_total";
   if (/総支給|支給(額)?(合計|計)|支給総額/.test(s)) return "gross";
@@ -249,7 +252,10 @@ function finalize(acc: Acc, fallbackMonth: string | null): PayrollDraft | null {
   }
 
   let health = acc.health;
-  if (acc.social_lump) {
+  // 内訳（健康保険・厚生年金・雇用保険）が別にあり、「社会保険合計」がその合計なら、足さない（二重になる）
+  const socialParts = acc.health + acc.pension;
+  const lumpIsTotal = acc.social_lump > 0 && (acc.social_lump === socialParts || acc.social_lump === socialParts + acc.employment);
+  if (acc.social_lump && !lumpIsTotal) {
     health += acc.social_lump;
     warnings.push(`「社会保険料」の内訳（健康保険・厚生年金）が無いため、${yen(acc.social_lump)}を健康保険の欄に入れました。内訳が分かれば直してください`);
   }
@@ -414,17 +420,114 @@ function parseVertical(grid: string[][], fallbackMonth: string | null): PayrollP
   return { records, warnings: [] };
 }
 
+/** 位置のあるセル。from〜to は横の位置（PDFは紙の上の位置、Excel などは列の番号） */
+export type PositionedCell = { c: string; from: number; to: number };
+
+/** 横に並ぶ欄の名前（「支給項目」を縦書きにすると、PDFでは1文字ずつ別の行に出てくる） */
+const SIDE_HEADING_RE = /^([勤怠支給控除項目合計備考欄集]|(勤怠|支給|控除|集計)(項目|の部|欄)|合計|備考欄?)$/;
+
+/** grid の行を位置のあるセルにする。結合セルは同じ文字が続くので1つにまとめる（金額は、隣の項目と同じ額のことがあるのでまとめない） */
+function cellsOfGrid(grid: string[][]): PositionedCell[][] {
+  return grid.map((row) => {
+    const out: PositionedCell[] = [];
+    row.forEach((raw, i) => {
+      const c = (raw ?? "").trim();
+      if (!c) return;
+      const last = out[out.length - 1];
+      if (last && last.c === c && last.to === i && parseAmount(c) == null) last.to = i + 1;
+      else out.push({ c, from: i, to: i + 1 });
+    });
+    return out;
+  });
+}
+
+/** 金額・時間（160:00）・日付のような、項目名でない文字か */
+const isValueText = (c: string) => parseAmount(c) != null || /^\d[\d:.\-/]*$/.test(norm(c));
+
+/**
+ * 段型（項目名の行のすぐ下に金額の行）を1人分として読む。
+ * 項目名と金額は、数が同じなら順番で、違えば横の位置で結び付ける。
+ */
+function parseStacked(rows: PositionedCell[][], fallbackMonth: string | null): { record: PayrollDraft | null; pairs: number } {
+  const acc = emptyAcc();
+  let pairs = 0;
+  const clean = rows.map((r) => r.filter((x) => !SIDE_HEADING_RE.test(norm(x.c)))).map((r) => r.filter((x) => !/^(様|殿)$/.test(norm(x.c))));
+
+  rows.forEach((raw) => {
+    // 「２０２６年５月分」の題名から対象月を読む
+    for (const x of raw) if (/分|明細/.test(norm(x.c)) && parseMonth(x.c) && !acc.month.length) acc.month.push(x.c);
+    // 「氏　名」「部　署」は、PDFでは1文字ずつに分かれていることがある
+    const cells = [...raw];
+    let head = "";
+    while (cells.length > 1 && norm(cells[0].c).length === 1 && head.length < 4) head += norm(cells.shift()!.c);
+    const label = head || norm(cells.shift()?.c ?? "");
+    const rest = cells.map((x) => x.c).filter((c, i, a) => !/^(様|殿)$/.test(norm(c)) && c !== a[i - 1]);
+    if (!label || !rest.length) return;
+    const field = classifyLabel(label);
+    if (field === "name") acc.name.push(rest.join(" "));
+    else if (field === "pay_date" && parseDate(rest[0])) acc.pay_date.push(rest[0]);
+    else if (field === "role" || (/^(部署|所属|役職|肩書)/.test(label) && OFFICER_RE.test(rest.join("")))) acc.role.push(rest.join(" "));
+  });
+
+  for (let i = 0; i < clean.length; i++) {
+    const labels = clean[i];
+    if (!labels.length || labels.some((x) => isValueText(x.c))) continue;
+    const fields = labels.map((x) => classifyLabel(x.c));
+    if (!fields.some((f) => f && !META.includes(f))) continue;
+    // すぐ下の行（欄の名前だけの行は飛ばす）が、金額だけの行か
+    let j = i + 1;
+    while (j < clean.length && !clean[j].length) j++;
+    const values = clean[j];
+    if (!values?.length || !values.every((x) => isValueText(x.c))) continue;
+
+    const center = (x: PositionedCell) => (x.from + x.to) / 2;
+    const nearest = (v: PositionedCell) => labels.reduce((b, l, k) => (Math.abs(center(l) - center(v)) < Math.abs(center(labels[b]) - center(v)) ? k : b), 0);
+    labels.forEach((l, k) => {
+      const v = labels.length === values.length ? values[k] : (values.find((x) => center(x) >= l.from && center(x) <= l.to) ?? values.find((x) => nearest(x) === k));
+      const n = v ? parseAmount(v.c) : null;
+      const f = fields[k];
+      if (n == null || (f && (META.includes(f) || f.startsWith("section")))) return;
+      if (f === "ignore") return;
+      pairs++;
+      // 欠勤・遅刻の控除は、支給の欄でマイナスとして引くもの
+      if (/(欠勤|遅刻|早退)/.test(norm(l.c))) addAmount(acc, "earning", -Math.abs(n));
+      else if (f) addAmount(acc, f, n);
+      else if (n !== 0) acc.unknown.push(l.c);
+    });
+    i = j;
+  }
+  return { record: finalize(acc, fallbackMonth), pairs };
+}
+
+/** 合計が計算と合っているか（合わないという知らせが1つも無いか） */
+const isConsistent = (d: PayrollDraft) => !d.warnings.some((w) => /合いません|計算では|差額|多くなって|見分けられない/.test(w));
+
 /**
  * 行×セルの文字（grid）から給与の下書きを作る。
  * @param fileName 対象月の手がかり（「給与明細_2026年10月分.xlsx」など）
+ * @param cells PDF のとき、文字の横の位置（項目名の下の金額を、位置で結び付けるのに使う）
  */
-export function parsePayrollGrid(grid: string[][], opts: { fileName?: string } = {}): PayrollParseResult {
+export function parsePayrollGrid(grid: string[][], opts: { fileName?: string; cells?: PositionedCell[][] } = {}): PayrollParseResult {
   const fallbackMonth = opts.fileName ? parseMonth(opts.fileName) : null;
   const rows = grid.map((r) => r.map((c) => (c == null ? "" : String(c))));
+  // 記入例のシート（「２０●●年××月分」）は、給与ではないので読まない
+  if (rows.slice(0, 5).some((r) => r.some((c) => /(20)?[●○〇×]{2}年/.test(norm(c))))) {
+    return { records: [], warnings: ["記入例のシートのため読みませんでした"] };
+  }
+  // 段型は、支給・控除・差引の合計がぴったり合うときに、いちばん確かな読み方として使う。
+  // （縦型で読むと「支給項目｜990000」のように、欄の名前を項目とまちがえて別の額になる）
+  const stacked = parseStacked(opts.cells ?? cellsOfGrid(rows), fallbackMonth);
+  if (stacked.record && stacked.pairs >= 4 && stacked.record.gross_salary > 0 && isConsistent(stacked.record)) {
+    return { records: [stacked.record], warnings: [] };
+  }
   const header = findHeaderRow(rows);
   const horizontal = header >= 0 ? parseHorizontal(rows, header, fallbackMonth) : { records: [], warnings: [] };
   // 横型で読めなければ縦型で読む（給与明細の形）
-  const result = horizontal.records.length ? horizontal : parseVertical(rows, fallbackMonth);
+  let result = horizontal.records.length ? horizontal : parseVertical(rows, fallbackMonth);
+  // どちらでも合計が合わず、段型なら項目が読めているときは、段型を使う（合わない点は知らせに出る）
+  if (stacked.record && stacked.pairs >= 4 && !(result.records.length && result.records.every(isConsistent))) {
+    result = { records: [stacked.record], warnings: [] };
+  }
   if (!result.records.length) {
     result.warnings.push("給与の項目（氏名・支給額・控除など）が見つかりませんでした");
   }
@@ -436,6 +539,14 @@ export function gridFromPositionedText(
   items: { str: string; x: number; y: number; width: number }[],
   opts: { rowTolerance?: number; joinGap?: number } = {}
 ): string[][] {
+  return cellsFromPositionedText(items, opts).map((r) => r.map((x) => x.c));
+}
+
+/** gridFromPositionedText と同じ行×セルを、横の位置つきで返す */
+export function cellsFromPositionedText(
+  items: { str: string; x: number; y: number; width: number }[],
+  opts: { rowTolerance?: number; joinGap?: number } = {}
+): PositionedCell[][] {
   const tol = opts.rowTolerance ?? 3;
   const gap = opts.joinGap ?? 12;
   const rows: { y: number; items: typeof items }[] = [];
@@ -448,15 +559,15 @@ export function gridFromPositionedText(
   rows.sort((a, b) => b.y - a.y);
   return rows.map((r) => {
     const sorted = r.items.sort((a, b) => a.x - b.x);
-    const cells: { text: string; end: number }[] = [];
+    const cells: { text: string; start: number; end: number }[] = [];
     for (const it of sorted) {
       const last = cells[cells.length - 1];
       if (last && it.x - last.end <= gap) {
         // 少し離れていれば空白を挟む（「安藤」「蓮」→「安藤 蓮」）
         last.text += (it.x - last.end > 3 ? " " : "") + it.str;
         last.end = it.x + it.width;
-      } else cells.push({ text: it.str, end: it.x + it.width });
+      } else cells.push({ text: it.str, start: it.x, end: it.x + it.width });
     }
-    return cells.map((c) => c.text.trim());
+    return cells.map((c) => ({ c: c.text.trim(), from: c.start, to: c.end }));
   });
 }

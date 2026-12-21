@@ -6,6 +6,7 @@ import {
 } from "@/lib/supabase";
 import { assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
 import { classifyEntryLines } from "@/lib/tax-classify-db";
+import { loadStatementDuplicates, type StatementDuplicate } from "@/lib/statement-duplicates";
 import { getGeminiModel, callGemini, extractJson, INJECTION_GUARD } from "@/lib/gemini";
 import type { PayrollRecord, PayrollInput } from "@/types/index";
 
@@ -326,6 +327,16 @@ export async function journalizePayroll(id: string): Promise<string> {
   return entry.id as string;
 }
 
+/**
+ * 給与から作った仕訳（journalizePayroll が返した id）が、通帳の明細から作った仕訳と二重になっていないか。
+ * 通帳を先に取り込むと、給与の振込の行がもう「給料手当」の仕訳になっていることがある。
+ */
+export async function findPayrollDuplicates(clientId: string, entryIds: string[]): Promise<StatementDuplicate[]> {
+  await assertClientAccess(clientId);
+  const db = await createServerSupabaseClient();
+  return loadStatementDuplicates(db, clientId, entryIds, { payroll: true });
+}
+
 /** 仕訳化を取り消す（生成済み仕訳を削除し pending に戻す） */
 export async function unjournalizePayroll(id: string): Promise<void> {
   await resolveClientIdForRecord("payroll_records", id);
@@ -484,6 +495,7 @@ export async function transcribePayrollWithAi(clientId: string, formData: FormDa
       {
         text: `これは給与明細または給与台帳（賃金台帳）です。書かれている表を、見たままの「行×セル」の文字として書き写してください。
 - 1行は配列1つ、セルは左から順に文字列で入れる。項目名と金額は書いてあるとおり（カンマ・円・△もそのまま）
+- 項目名の行の下に金額の行が並ぶ形なら、項目名の行と金額の行を別々の行にし、同じ列の位置にそろえる（空の欄は "" を入れる）
 - 計算・合計・推測はしない。読めないセルは "" にする。表以外の見出し（対象月・支給日・氏名など）も1行ずつ入れる
 - JSONだけを返す: {"rows":[["項目","値",...],...]}
 ${INJECTION_GUARD}`,

@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { MonthInput } from "@/components/ui/month-input";
 import { cn, formatCurrency } from "@/lib/utils";
 import { parsePayrollGrid, type PayrollDraft } from "@/lib/payroll-import";
-import { decodeText, gridFromText, gridsFromExcel, gridsFromPdf, payrollFileKind } from "@/lib/payroll-file";
+import { decodeText, gridFromText, gridsFromExcel, cellsFromPdf, payrollFileKind } from "@/lib/payroll-file";
 import { importPayrollRecords, transcribePayrollWithAi } from "@/actions/payroll";
 import { IconButton } from "@/components/ui/icon-button";
 
@@ -67,12 +67,18 @@ async function readFile(file: File): Promise<{ rows: Row[]; note?: FileNote }> {
     };
   }
   // PDF: 文字が入っていればそのまま読む。読めなければ（スキャンしたPDFなど）AIへ
-  const pages = await gridsFromPdf(new Uint8Array(await file.arrayBuffer())).catch(() => [] as string[][][]);
-  const drafts = pages.flatMap((g) => parsePayrollGrid(g, opts).records);
+  const pages = await cellsFromPdf(new Uint8Array(await file.arrayBuffer())).catch(() => []);
+  const drafts = pages.flatMap((cells) => parsePayrollGrid(cells.map((r) => r.map((x) => x.c)), { ...opts, cells }).records);
   if (drafts.length) return { rows: toRows(file.name, drafts) };
   return {
     rows: [],
-    note: { file: file.name, message: "PDFから給与の文字を読み取れませんでした（スキャンしたPDFなど）", aiFile: file },
+    note: {
+      file: file.name,
+      message: pages.some((p) => p.length > 0)
+        ? "この形の給与明細は、そのままでは読み取れませんでした。AIなら読めることがあります"
+        : "文字の入っていないPDFです（スキャンしたものなど）。AIで読み取れます",
+      aiFile: file,
+    },
   };
 }
 
@@ -127,6 +133,11 @@ export function PayrollImport({ clientId, onImported }: { clientId: string; onIm
     } finally {
       setAiBusy(null);
     }
+  };
+
+  const aiNotes = notes.filter((n) => n.aiFile);
+  const readAllWithAi = async () => {
+    for (const n of aiNotes) await readWithAi(n);
   };
 
   const update = (key: string, patch: Partial<Row>) =>
@@ -233,6 +244,12 @@ export function PayrollImport({ clientId, onImported }: { clientId: string; onIm
         </p>
       )}
 
+      {aiNotes.length >= 2 && (
+        <Button size="sm" onClick={readAllWithAi} disabled={aiBusy !== null}>
+          {aiBusy ? <Loader2 className="size-4 animate-spin" /> : <Sparkles className="size-4" />}
+          {aiNotes.length}件をまとめてAIで読み取る（画像をGoogle Geminiに送ります）
+        </Button>
+      )}
       {notes.map((n) => (
         <div
           key={n.file + n.message}
@@ -242,7 +259,7 @@ export function PayrollImport({ clientId, onImported }: { clientId: string; onIm
           <span className="font-bold">{n.file}</span>
           <span className="text-muted-foreground">{n.message}</span>
           {n.aiFile && (
-            <Button size="sm" variant="outline" onClick={() => readWithAi(n)} disabled={aiBusy === n.file}>
+            <Button size="sm" variant="outline" onClick={() => readWithAi(n)} disabled={aiBusy !== null}>
               {aiBusy === n.file ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
               AIで読み取る（画像をGoogle Geminiに送ります）
             </Button>

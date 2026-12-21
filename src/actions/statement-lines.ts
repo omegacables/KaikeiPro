@@ -37,6 +37,7 @@ function rowToStatementLine(r: DbRow): StatementLine {
     suggested_account_id: (r.suggested_account_id as string) ?? null,
     sort_order: (r.sort_order as number) ?? 0,
     created_at: (r.created_at as string) ?? "",
+    needs_review: (r.journal_entries as { needs_review?: boolean } | null)?.needs_review === true,
     note: ((r.raw_data as { auto_note?: string } | null)?.auto_note) ?? null,
   };
 }
@@ -50,7 +51,7 @@ export async function getStatementLines(
   const supabase = await createServerSupabaseClient();
   const { data, error } = await supabase
     .from("statement_lines")
-    .select("*")
+    .select("*, journal_entries:journal_entry_id ( needs_review )")
     .eq("receipt_id", receiptId)
     .order("sort_order", { ascending: true });
 
