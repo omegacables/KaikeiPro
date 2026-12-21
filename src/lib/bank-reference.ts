@@ -74,13 +74,15 @@ export function pickReferences(row: StatementRowForMatch, past: PastEntry[], max
   return scored.slice(0, max).map((x) => x.e);
 }
 
-/** 行に書かれた日付（YYYY/M/D・YYYY-MM-DD・YYYY年M月D日）の最初と最後。無ければ null */
+/** 行に書かれた日付（YYYY/M/D・YYYY-MM-DD・YYYY年M月D日・区切りのない YYYYMMDD）の最初と最後。無ければ null */
 export function dateRangeInRows(rows: string[][]): { from: string; to: string } | null {
   let from: string | null = null;
   let to: string | null = null;
   for (const row of rows) {
     for (const cell of row) {
-      const m = cell.normalize("NFKC").match(/(\d{4})[/\-年.](\d{1,2})[/\-月.](\d{1,2})/);
+      const text = cell.normalize("NFKC").trim();
+      // 楽天銀行などのCSVは「20261030」と区切りなしで書く
+      const m = text.match(/(\d{4})[/\-年.](\d{1,2})[/\-月.](\d{1,2})/) ?? text.match(/^(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/);
       if (!m) continue;
       const d = `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
       if (!from || d < from) from = d;

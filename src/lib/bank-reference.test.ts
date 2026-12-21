@@ -75,6 +75,9 @@ describe("dateRangeInRows / amountsInRow", () => {
     expect(amountsInRow(["2026/03/10", "国税", "58,063", "", "16303780"])).toEqual([58_063, 16_303_780]);
     expect(amountsInRow(["20260310", "¥1,200"])).toEqual([1_200]);
   });
+  it("区切りのない日付（楽天銀行のCSV）も読む。残高や口座番号は日付とみなさない", () => {
+    expect(dateRangeInRows([["20260924", "788458", "1234567"], ["20261030", "-229", "20269999"]])).toEqual({ from: "2026-09-24", to: "2026-10-30" });
+  });
 });
 
 describe("formatPastEntry", () => {

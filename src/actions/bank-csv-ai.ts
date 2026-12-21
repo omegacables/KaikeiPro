@@ -159,17 +159,17 @@ export async function analyzeBankCsv(
       sub_accounts: { name: string } | null;
     }[];
   };
-  const pastRows = await fetchAllRows<PastRow>((f, t) =>
+  const loadEntries = (since: string, until: string) => fetchAllRows<PastRow>((f, t) =>
     supabase
       .from("journal_entries")
       .select("id, needs_review, entry_date, description, journal_entry_lines ( debit_amount, credit_amount, tax_category, sort_order, accounts:account_id ( code, name ), sub_accounts:sub_account_id ( name ) )")
       .eq("client_id", clientId)
-      .gte("entry_date", from)
-      .lte("entry_date", range.to)
+      .gte("entry_date", since)
+      .lte("entry_date", until)
       .order("entry_date", { ascending: false })
       .range(f, t) as unknown as PromiseLike<{ data: PastRow[] | null; error: { message: string } | null }>
   );
-  const booked: (PastEntry & { id: string; needsReview: boolean })[] = pastRows.map((e) => ({
+  const toPast = (rows: PastRow[]): (PastEntry & { id: string; needsReview: boolean })[] => rows.map((e) => ({
     id: e.id,
     needsReview: e.needs_review,
     date: e.entry_date,
@@ -185,9 +185,10 @@ export async function analyzeBankCsv(
         subAccount: l.sub_accounts?.name ?? null,
       })),
   }));
+  const booked = toPast(await loadEntries(from, range.to));
   // 手本にするのは確かめ済みの仕訳だけ。質問待ちの仮の仕訳を手本にすると、次から仮の科目のまま確定してしまう
   const past = booked.filter((e) => e.date < start && !e.needsReview);
-  const inPeriod = booked.filter((e) => e.date >= start);
+  let inPeriod = booked.filter((e) => e.date >= start);
   // 税抜経理か（仮払消費税・仮受消費税の行を使っているか）。過去の仕訳が無ければ税抜経理とみなす
   // （免税事業者は消費税を分けない）
   const { data: clientRow } = await supabase.from("clients").select("consumption_tax_status").eq("id", clientId).maybeSingle();
@@ -296,6 +297,15 @@ ${TAX_CODES}
     throw new Error("AI応答のJSON形式が不正です");
   }
   const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
+
+  // 表の日付の書き方を読み取れていなかったときは、AIが読んだ日付の範囲で「もう入力済みの仕訳」を取り直す
+  // （取り直さないと、入力済みの取引を見つけられず二重に登録してしまう）
+  const dates = [...(options.known ?? []).map((k) => k.date), ...entries.map((e) => String((e as { date?: unknown } | null)?.date ?? ""))]
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    .sort();
+  if (dates.length > 0 && (dates[0] < start || dates[dates.length - 1] > range.to)) {
+    inPeriod = toPast(await loadEntries(dates[0], dates[dates.length - 1]));
+  }
 
   /** AIが書いた補助科目の名前を、その科目の補助科目に結び付ける（無ければ null） */
   const resolveSub = (accountId: string, name: string | null): SubRow | null => {
