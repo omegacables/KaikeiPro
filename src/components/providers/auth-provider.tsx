@@ -17,11 +17,11 @@ const ACTIVE_COMPANY_KEY = "active_company";
 
 /**
  * 顧問先ユーザーの会社を切り替える。どの画面も user.clientId を見て動くので、
- * 覚えてから読み直し、ログイン時と同じ手順で会社を決め直す。
+ * 覚えてから読み直し、ログイン時と同じ手順で会社を決め直す。to は切り替えたあとに開く画面。
  */
-export function switchCompany(userId: string, clientId: string) {
+export function switchCompany(userId: string, clientId: string, to = `/clients/${clientId}`) {
   scopedSetItem(userId, ACTIVE_COMPANY_KEY, clientId);
-  window.location.assign(`/clients/${clientId}`);
+  window.location.assign(to);
 }
 
 interface AuthUser {

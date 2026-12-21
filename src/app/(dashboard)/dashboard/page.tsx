@@ -12,8 +12,8 @@ import { getTaxCalendar, getClients } from "@/actions/clients";
 import { getInvoiceStatusByClient, getPayableStatusByClient } from "@/actions/invoices";
 import { getBalanceSummary, type BalanceSummary } from "@/actions/ledgers";
 import { getExecutiveSummary, type ExecutiveSummary, type MonthPoint } from "@/actions/executive-summary";
-import { formatDate, formatCurrency } from "@/lib/utils";
-import { useAuth } from "@/components/providers/auth-provider";
+import { cn, formatDate, formatCurrency } from "@/lib/utils";
+import { switchCompany, useAuth } from "@/components/providers/auth-provider";
 import { IncomeSummary } from "@/components/dashboard/income-summary";
 
 const EMPTY_BALANCE: BalanceSummary = {
@@ -170,18 +170,14 @@ const PENDING_KINDS: {
 ];
 
 export default function DashboardPage() {
-  const { data: reviewCounts, loading: reviewLoading } = useData(getReviewCountsByClient, []);
-  const { data: pendingWork, loading: pendingLoading } = useData(getPendingWorkByClient, []);
-  const pendingTotal = pendingWork.reduce(
-    (n, w) => n + w.needsReviewJournals + w.pendingStatementLines,
-    0
-  );
-  const { data: taxItems, loading: taxLoading } = useData(getTaxCalendar, []);
-  const { data: invoiceStatus, loading: invoiceLoading } = useData(getInvoiceStatusByClient, []);
-  const { data: payableStatus, loading: payableLoading } = useData(getPayableStatusByClient, []);
+  const { data: allReviewCounts, loading: loadingReview } = useData(getReviewCountsByClient, []);
+  const { data: allPendingWork, loading: loadingPending } = useData(getPendingWorkByClient, []);
+  const { data: allTaxItems, loading: loadingTax } = useData(getTaxCalendar, []);
+  const { data: allInvoiceStatus, loading: loadingInvoice } = useData(getInvoiceStatusByClient, []);
+  const { data: allPayableStatus, loading: loadingPayable } = useData(getPayableStatusByClient, []);
 
-  // 残高表示用のクライアント選択
-  const { data: clients } = useData(getClients, []);
+  // 見ている会社
+  const { data: clients, loading: clientsLoading } = useData(getClients, []);
   const [selectedClient, setSelectedClient] = useState<string>("");
   // 顧問先のユーザーは、メニューで選んでいる会社を出す（一覧の1番目だと、別の会社の数字が出てしまう）
   const { user, loading: authLoading } = useAuth();
@@ -190,6 +186,39 @@ export default function DashboardPage() {
       setSelectedClient(clients.find((c) => c.id === user?.clientId)?.id ?? clients[0].id);
     }
   }, [clients, selectedClient, authLoading, user?.clientId]);
+
+  // 作業のカードに出す会社。顧問先のユーザーは、いつも選んでいる会社だけ。
+  // 税理士事務所は、顧問先全体を見渡すのが仕事なので「すべて」から始め、会社を選んだらその会社だけにする
+  const isFirm = !authLoading && !!user && user.role !== "client";
+  const [showAll, setShowAll] = useState(true);
+  const only = isFirm && showAll ? null : selectedClient;
+  // どの会社を出すか決まるまでは、読み込み中にする（別の会社の件数を一瞬でも出さない）
+  const waiting = authLoading || (only === "" && (clientsLoading || clients.length > 0));
+  const isShown = (r: { client_id?: string | null }) => only === null || !r.client_id || r.client_id === only;
+
+  function changeCompany(id: string) {
+    // 顧問先のユーザーは、左のメニューの「選択中の会社」も一緒に切り替える
+    if (user?.role === "client") {
+      if (id !== user.clientId) switchCompany(user.id, id, "/dashboard");
+      return;
+    }
+    setSelectedClient(id);
+    setShowAll(false);
+  }
+
+  const reviewCounts = allReviewCounts.filter(isShown);
+  const pendingWork = allPendingWork.filter(isShown);
+  const taxItems = allTaxItems.filter(isShown);
+  const invoiceStatus = allInvoiceStatus.filter(isShown);
+  const payableStatus = allPayableStatus.filter(isShown);
+  const reviewLoading = loadingReview || waiting;
+  const pendingLoading = loadingPending || waiting;
+  const taxLoading = loadingTax || waiting;
+  const invoiceLoading = loadingInvoice || waiting;
+  const payableLoading = loadingPayable || waiting;
+  const pendingTotal = pendingWork.reduce((n, w) => n + w.needsReviewJournals + w.pendingStatementLines, 0);
+  // 1社だけのときは「社」ではなく請求書の件数を出す
+  const unpaidLabel = (rows: { unpaidCount: number }[]) => (only === null ? `${rows.length}社` : `${rows.reduce((n, r) => n + r.unpaidCount, 0)}件`);
 
   const {
     data: balance,
@@ -240,7 +269,26 @@ export default function DashboardPage() {
       </div>
 
       {/* 今月の収支。会社の様子がひと目で分かるよう、いちばん上に出す */}
-      {clients.length > 0 && <IncomeSummary clientId={selectedClient} clients={clients} onSelectClient={setSelectedClient} />}
+      {clients.length > 0 && <IncomeSummary clientId={selectedClient} clients={clients} onSelectClient={changeCompany} />}
+
+      {isFirm && clients.length > 1 && (
+        <div role="group" aria-label="下のカードに出す会社" className="flex w-fit max-w-full flex-wrap rounded-md border border-border bg-card p-0.5">
+          {[
+            { all: true, label: "すべての顧問先" },
+            { all: false, label: `${clients.find((c) => c.id === selectedClient)?.name ?? "選んだ会社"}だけ` },
+          ].map((o) => (
+            <button
+              key={String(o.all)}
+              type="button"
+              aria-pressed={showAll === o.all}
+              onClick={() => setShowAll(o.all)}
+              className={cn("h-8 max-w-full truncate rounded px-3 text-sm", showAll === o.all ? "bg-muted font-bold text-foreground" : "text-muted-foreground hover:text-foreground")}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-3 max-w-6xl items-stretch">
         {/* 未処理の作業。
@@ -378,7 +426,7 @@ export default function DashboardPage() {
           ) : (
             <div className="divide-y divide-border">
               {taxItems.map((item) => {
-                const label = item.client_name
+                const label = item.client_name && only === null
                   ? `${item.client_name}：${item.title}`
                   : item.title;
                 const sub = [formatDate(item.date), item.note].filter(Boolean).join("・");
@@ -432,7 +480,7 @@ export default function DashboardPage() {
             </div>
             {!invoiceLoading && (
               <Badge variant={totalOverdueAmount > 0 ? "destructive" : invoiceStatus.length > 0 ? "warning" : "muted"} className="text-xs">
-                未入金{invoiceStatus.length}社
+                未入金{unpaidLabel(invoiceStatus)}
               </Badge>
             )}
           </div>
@@ -499,7 +547,7 @@ export default function DashboardPage() {
             </div>
             {!payableLoading && (
               <Badge variant={totalPayableOverdue > 0 ? "destructive" : payableStatus.length > 0 ? "warning" : "muted"} className="text-xs">
-                未払{payableStatus.length}社
+                未払{unpaidLabel(payableStatus)}
               </Badge>
             )}
           </div>
@@ -567,7 +615,7 @@ export default function DashboardPage() {
             {/* 会社名（顧問先）の切替は見出しの下に配置 */}
             <select
               value={selectedClient}
-              onChange={(e) => setSelectedClient(e.target.value)}
+              onChange={(e) => changeCompany(e.target.value)}
               className="mt-2 h-7 w-full max-w-xs truncate rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             >
               {clients.length === 0 && <option value="">顧問先がありません</option>}
@@ -632,7 +680,7 @@ export default function DashboardPage() {
             {/* 会社名（顧問先）の切替は見出しの下に配置 */}
             <select
               value={selectedClient}
-              onChange={(e) => setSelectedClient(e.target.value)}
+              onChange={(e) => changeCompany(e.target.value)}
               className="mt-2 h-7 w-full truncate rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             >
               {clients.length === 0 && <option value="">顧問先がありません</option>}
