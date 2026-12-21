@@ -49,7 +49,7 @@ export type BankCsvSuggestion = {
   /** 明細と合っていない理由（借方と貸方が合わない など）。合っていれば null。合わない候補は登録できない */
   problem: string | null;
   /** 同じ日・同じ金額の預金の仕訳がもう帳簿にある（ほかの画面で入力済み）。その仕訳の日付と摘要 */
-  alreadyBooked: { date: string; description: string } | null;
+  alreadyBooked: { date: string; description: string; id?: string } | null;
 };
 
 export type BankCsvAnalysis = {

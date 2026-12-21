@@ -12,7 +12,7 @@ import { decideStatementRow } from "@/lib/auto-approve";
 import { compareLines, isCutOffCopy, payeeKey, summarizeStatement, statementState, type LineIdentity, type SummaryLine } from "@/lib/statement-lines";
 import { analyzeBankCsv, type BankCsvSuggestion } from "./bank-csv-ai";
 import { importJournalEntries, type JournalImportVoucher } from "./journals";
-import { reconcileBankDeposits } from "./deposit-csv-ai";
+import { autoSettle, linkBookedLine } from "@/lib/settlement-store";
 import type { Json } from "@/types/database";
 import { downloadReceiptImage } from "./receipt-storage";
 import { resolvePrintedDate } from "@/lib/printed-date";
@@ -441,6 +441,21 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
         continue;
       }
       const decision = decideStatementRow(s, Boolean(lineIds));
+      // 先に入れた領収書・請求書の仕訳と同じ取引なら、行をその仕訳とつなぐ（2本目は作らない）
+      if (
+        decision === "hold" &&
+        !s.problem &&
+        s.alreadyBooked?.id &&
+        (await linkBookedLine(
+          admin,
+          clientId,
+          { id: line.id, date: line.line_date as string, amount: Math.abs(line.amount), direction: line.direction === "deposit" ? "in" : "out", text: line.counterparty ? `${line.description} ${line.counterparty}` : line.description, source: kind },
+          s.alreadyBooked.id
+        ).catch(() => false))
+      ) {
+        result.confirmed++;
+        continue;
+      }
       if (decision === "hold") {
         await hold(line, s.problem ?? `同じ日・同じ金額の仕訳がもうあります（${s.alreadyBooked?.description || "摘要なし"}）。別の取引なら、この行を選んで仕訳にしてください`);
         continue;
@@ -463,6 +478,8 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
     if (vouchers.length > 0) {
       const res = await importJournalEntries(clientId, vouchers, { source: kind, cardAccountId, auto: true });
       const idOf = new Map(res.entries.map((e) => [e.index, e.id]));
+      // 先に入っている請求書・領収書と突き合わせる。書類と合った行は、用途が分かったので聞かない
+      const settled = new Set((await autoSettle(admin, clientId, res.entries.map((e) => e.id), user.id)).map((x) => x.moneyId));
       // 同じ相手への質問がもう出ていれば、新しく聞かない（答えは同じ相手の行にまとめて反映する。ai-inbox.ts）
       const asked = new Set<string>();
       if (meta.some((m) => m.review)) {
@@ -481,7 +498,7 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
           await hold(m.line, res.errors.find((e) => e.row === vouchers[i].sourceRows?.[0])?.message ?? "仕訳を登録できませんでした");
           continue;
         }
-        if (!m.review) {
+        if (!m.review || settled.has(entryId)) {
           result.confirmed++;
           continue;
         }
@@ -508,12 +525,6 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
         });
         if (itemErr) console.error("[statement-lines] 要確認の登録に失敗:", itemErr.message);
       }
-
-      // 通帳の入金は、未入金の請求書とぴったり合えば消し込む（仕訳入力の画面から登録したときと同じ）
-      const deposits = meta
-        .filter((m, i) => kind === "bank" && !m.review && m.line.direction === "deposit" && idOf.has(i))
-        .map((m) => ({ date: m.line.line_date as string, amount: m.line.amount, description: m.line.description }));
-      if (deposits.length > 0) await reconcileBankDeposits(clientId, deposits).catch((e) => console.error("[statement-lines] 入金消込に失敗:", e));
     }
   }
 

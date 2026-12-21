@@ -63,11 +63,23 @@ export function excelCellToString(x: unknown): string {
   return String(x);
 }
 
+/**
+ * ファイルの文字を読む。日本の銀行・会計ソフトのCSVは Shift_JIS のことが多く、
+ * UTF-8 と決めつけて読むと振込人の名前がすべて文字化けする。UTF-8 として正しく読めなければ Shift_JIS で読む。
+ */
+export function decodeText(buffer: ArrayBuffer): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
+  } catch {
+    return new TextDecoder("shift_jis").decode(buffer);
+  }
+}
+
 export async function parseTabularFile(file: File): Promise<ParsedTable> {
   const ext = file.name.split(".").pop()?.toLowerCase();
 
   if (ext === "csv") {
-    const text = (await file.text()).replace(/^﻿/, "");
+    const text = decodeText(await file.arrayBuffer());
     const rows = parseCsv(text);
     if (rows.length === 0) return { header: [], rows: [] };
     return { header: rows[0], rows: rows.slice(1) };

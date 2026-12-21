@@ -18,3 +18,10 @@ export function partnerFromAiIndex(raw: unknown, partners: { id: string }[]): st
   const i = Number(m[1]);
   return Number.isInteger(i) && i >= 0 && i < partners.length ? partners[i].id : null;
 }
+
+/**
+ * 相手がまだ分からない入金に付けておく、仮の取引先の名前。
+ * 入金は必ず取引先とつながる作りなので、会社ごとに1つだけ用意し、請求書と組んだときに本当の取引先に付け替える。
+ * 取引先の一覧や選択肢には出さない。
+ */
+export const UNDECIDED_PARTNER_NAME = "（取引先未定の入金）";

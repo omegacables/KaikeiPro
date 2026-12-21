@@ -99,19 +99,19 @@ export function dateRangeInRows(rows: string[][]): { from: string; to: string } 
  * 1本で合わなければ、同じ日の何本かの合計が明細の金額とちょうど合うかも見る。
  */
 export function findSameMoneyEntry(
-  entries: PastEntry[],
+  entries: (PastEntry & { id?: string })[],
   date: string,
   amount: number,
   direction: "in" | "out",
   isMoneyAccount: (code: string) => boolean
-): { date: string; description: string } | null {
+): { date: string; description: string; /** 1本の仕訳と合ったときだけ、その id */ id?: string } | null {
   const moneyOf = (e: PastEntry) =>
     e.lines.filter((l) => isMoneyAccount(l.accountCode)).reduce((s, l) => s + (direction === "in" ? l.debit : l.credit), 0);
   const sameDay = entries.filter((e) => e.date === date && moneyOf(e) > 0);
   const single = sameDay.find((e) =>
     e.lines.some((l) => isMoneyAccount(l.accountCode) && (direction === "in" ? l.debit : l.credit) === amount)
   );
-  if (single) return { date: single.date, description: single.description };
+  if (single) return { date: single.date, description: single.description, ...(single.id ? { id: single.id } : {}) };
 
   // 何本かの合計（同じ日の仕訳が多すぎるときは探さない。組み合わせが増えすぎる）
   const cands = sameDay.filter((e) => moneyOf(e) < amount);

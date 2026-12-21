@@ -165,6 +165,8 @@ export interface OcrResult {
   amount_tax_excluded?: number;
   tax_amount?: number;
   vendor_name?: string;
+  /** 宛名（自社が出した請求書・領収書の相手） */
+  customer_name?: string;
   items?: string[];
   tax_rate?: number;
   // 適格請求書発行事業者の登録番号（T+13桁）のみ。一般の請求書番号は document_number に入れる。

@@ -1,5 +1,6 @@
 "use server";
 
+import { releaseSettlements } from "@/lib/settlement-write";
 import { createServerSupabaseClient, createAdminSupabaseClient } from "@/lib/supabase";
 import { assertRecordsAccess, assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
 import { recordLearnedRule } from "./learned-rules";
@@ -334,10 +335,18 @@ export async function deleteJournalEntries(ids: string[]): Promise<void> {
   // 紐づくレシートIDを取得
   const { data: entries } = await admin
     .from("journal_entries")
-    .select("id, receipt_id")
+    .select("id, receipt_id, source")
     .in("id", ids);
 
+  // 消す仕訳と突き合わせていた相手（請求書・明細）は、先に元に戻す
+  await releaseSettlements(admin, ids);
+
+  // 明細から作った仕訳に領収書を突き合わせてあるときは、領収書は残して「未仕訳」に戻す
+  const isStatement = (e: { source: string }) => e.source === "bank" || e.source === "card";
+  const keptReceipts = (entries ?? []).filter(isStatement).map((e) => e.receipt_id).filter((rid): rid is string => !!rid);
+  if (keptReceipts.length > 0) await admin.from("receipts").update({ status: "reviewed" }).in("id", keptReceipts);
   const receiptIds = (entries ?? [])
+    .filter((e) => !isStatement(e))
     .map((e) => e.receipt_id)
     .filter((rid): rid is string => !!rid);
 

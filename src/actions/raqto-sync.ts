@@ -1,11 +1,12 @@
 "use server";
 
-import { createServerSupabaseClient } from "@/lib/supabase";
+import { createAdminSupabaseClient, createServerSupabaseClient } from "@/lib/supabase";
 import { createRaqtoSupabaseClient } from "@/lib/supabase-raqto";
 import { getRaqtoIntegration } from "@/actions/raqto-integration";
 import { assertClientAccess } from "@/lib/authz";
 import { assignPartnerSubAccounts } from "@/lib/partner-sub-accounts";
 import { raqtoJournalLines } from "@/lib/raqto-journal";
+import { autoSettle } from "@/lib/settlement-store";
 import type {
   RaqtoPartner,
   RaqtoOrder,
@@ -183,6 +184,7 @@ export async function importRaqtoSalesOrders(clientId: string): Promise<RaqtoSyn
 
     let invoiceCount = 0;
     let receiptCount = 0;
+    const newInvoiceEntries: string[] = [];
 
     // --- 1. Fetch active sales orders (exclude canceled) ---
     const { data: raqtoOrders, error: orderError } = await raqto
@@ -424,6 +426,7 @@ export async function importRaqtoSalesOrders(clientId: string): Promise<RaqtoSyn
           result.errors.push(`書類「${doc.document_number}」: ${invError.message}`);
           continue;
         }
+        if (journalEntryId) newInvoiceEntries.push(journalEntryId);
 
         if (docItems && docItems.length > 0) {
           const { error: itemsError } = await supabase
@@ -535,6 +538,7 @@ export async function importRaqtoSalesOrders(clientId: string): Promise<RaqtoSyn
         result.errors.push(`受注「${order.order_number}」: ${invError.message}`);
         continue;
       }
+      if (journalEntryId) newInvoiceEntries.push(journalEntryId);
 
       if (orderItems && orderItems.length > 0) {
         const { error: itemsError } = await supabase
@@ -558,6 +562,9 @@ export async function importRaqtoSalesOrders(clientId: string): Promise<RaqtoSyn
 
       invoiceCount++;
     }
+
+    // 先に入っている入金・支払いと突き合わせる
+    await autoSettle(createAdminSupabaseClient(), clientId, newInvoiceEntries, clientId);
 
     result.counts.salesOrders = invoiceCount;
     result.counts.receipts = receiptCount;

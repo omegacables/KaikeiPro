@@ -134,7 +134,7 @@ export async function processReceiptOcr(
       {
         text: `${isPdf ? "このPDF" : "この画像"}に含まれる領収書・書類を全て読み取り、以下のJSON形式で返してください。値が不明な場合はnullにしてください。JSONのみ返し、説明文は不要です。
 
-{"receipts":[{"box":[上,左,下,右],"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02、R8.3.2）","vendor_name":"店名・発行者","amount_total":合計金額数値,"amount_tax_excluded":税抜金額数値,"tax_amount":税額数値,"tax_rate":税率小数,"currency":"JPY等","items":["品目"],"invoice_number":"適格請求書発行事業者の登録番号 T+13桁のみ。無ければnull","document_number":"請求書番号・領収書No等の一般書類番号（登録番号以外）。無ければnull","document_type":"qualified_invoice|category_invoice|receipt|statement|delivery_note|purchase_order|goods_receipt|estimate|contract|other","payment_method":"cash|card|e_money|bank_transfer|null","direction":"issued|received","guest_count":人数数値またはnull,"withholding_tax":源泉徴収税額数値またはnull,"payment_due_date":"YYYY-MM-DD またはnull","sales_report":true|false,"sales_breakdown":{"cash":数値,"card":数値,"e_money":数値,"other":数値,"rate10":数値,"rate8":数値}またはnull,"legibility":"clear|partly_unclear|unreadable","handwritten":true|false,"unclear_fields":["読み取りにくかった項目"],"confidence":0.0-1.0}]}
+{"receipts":[{"box":[上,左,下,右],"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02、R8.3.2）","vendor_name":"店名・発行者","customer_name":"宛名（「○○御中」「○○様」の○○。上様・無記入はnull）","amount_total":合計金額数値,"amount_tax_excluded":税抜金額数値,"tax_amount":税額数値,"tax_rate":税率小数,"currency":"JPY等","items":["品目"],"invoice_number":"適格請求書発行事業者の登録番号 T+13桁のみ。無ければnull","document_number":"請求書番号・領収書No等の一般書類番号（登録番号以外）。無ければnull","document_type":"qualified_invoice|category_invoice|receipt|statement|delivery_note|purchase_order|goods_receipt|estimate|contract|other","payment_method":"cash|card|e_money|bank_transfer|null","direction":"issued|received","guest_count":人数数値またはnull,"withholding_tax":源泉徴収税額数値またはnull,"payment_due_date":"YYYY-MM-DD またはnull","sales_report":true|false,"sales_breakdown":{"cash":数値,"card":数値,"e_money":数値,"other":数値,"rate10":数値,"rate8":数値}またはnull,"legibility":"clear|partly_unclear|unreadable","handwritten":true|false,"unclear_fields":["読み取りにくかった項目"],"confidence":0.0-1.0}]}
 
 document_typeの判定基準:
 - qualified_invoice: T+13桁の登録番号がある請求書
@@ -262,6 +262,7 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         // 年が2桁・和暦の日付を AI が取り違えないよう、印字どおりの文字から年を決める
         date: resolvePrintedDate(parsed.date, parsed.date_text, toJstDate(receipt.uploaded_at) || toJstDate(new Date().toISOString())) ?? undefined,
         vendor_name: (parsed.vendor_name as string) || undefined,
+        customer_name: typeof parsed.customer_name === "string" && parsed.customer_name.trim() ? parsed.customer_name.trim().slice(0, 100) : undefined,
         payment_method: detectedPayment,
         amount_total: amountJpy ?? originalAmount,
         amount_tax_excluded:

@@ -12,6 +12,7 @@ import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { loadEntertainmentContext } from "@/lib/entertainment-db";
 import { isEntertainmentAccount, isEntertainmentKind, perPersonLimit } from "@/lib/entertainment";
 import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
+import { autoSettle } from "@/lib/settlement-store";
 import { assignPartnerSubAccounts } from "@/lib/partner-sub-accounts";
 import { findPayableAccountId } from "@/lib/card-payable";
 import { autoJournalNeedsReview } from "@/lib/auto-journal-review";
@@ -479,6 +480,9 @@ async function autoCreateJournalFromSuggestion(
     })
     .eq("id", receiptId);
 
+  // 先に入っている通帳・カードの明細と突き合わせる（同じ取引なら1本に、未払いの請求書なら消し込む）
+  await autoSettle(admin, receipt.client_id, [entry.id], receipt.uploaded_by);
+
   console.log(`自動仕訳作成完了: receipt=${receiptId}, journal=${entry.id}`);
 }
 
@@ -582,6 +586,10 @@ export async function approveJournalSuggestion(
     })
     .eq("id", receiptId);
 
+  // 先に入っている通帳・カードの明細と突き合わせる
+  const [settled] = await autoSettle(createAdminSupabaseClient(), receipt.client_id, [entry.id], authUser.id);
+  const keptId = settled?.kind === "same" ? settled.keptId : entry.id;
+
   // 7. 学習: 取引先 → 主科目 を記録（人手で承認された確定情報＝ground truth）
   try {
     const ocr = receipt.ocr_result as OcrResult | null;
@@ -619,7 +627,7 @@ export async function approveJournalSuggestion(
     // 学習失敗は承認処理に影響させない
   }
 
-  return entry.id;
+  return keptId;
 }
 
 // ---------------------------------------------------------------------------
@@ -819,7 +827,9 @@ JSONのみ返してください。`;
     })
     .eq("id", transactionId);
 
-  return entry.id;
+  // 先に入っている請求書・領収書と突き合わせる
+  const [settled] = await autoSettle(admin, bankAccount.client_id, [entry.id], bankAccount.client_id);
+  return settled?.keptId ?? entry.id;
 }
 
 /**
@@ -1050,7 +1060,9 @@ JSONのみ返してください。`;
     })
     .eq("id", transactionId);
 
-  return entry.id;
+  // 先に入っている請求書・領収書と突き合わせる
+  const [settled] = await autoSettle(admin, cardAccount.client_id, [entry.id], cardAccount.client_id);
+  return settled?.keptId ?? entry.id;
 }
 
 /**

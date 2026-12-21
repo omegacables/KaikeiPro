@@ -212,3 +212,15 @@ export async function assertClientManagedByFirm(
 
   await assertFirmAccess(firmId, opts);
 }
+
+/** この顧問先に書き込める人であることを確かめ、そのユーザーIDを返す（サービスロールで書き込む処理の前に呼ぶ） */
+export async function assertClientWriter(clientId: string): Promise<string> {
+  await assertClientAccess(clientId);
+  const supabase = await createServerSupabaseClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const { data: canWrite } = await supabase.rpc("can_write_client", { p_client_id: clientId });
+  if (!user || !canWrite) throw new Error("この操作をする権限がありません（閲覧専用のアカウントでは、入力・変更・削除はできません）");
+  return user.id;
+}

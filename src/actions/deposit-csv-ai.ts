@@ -8,8 +8,7 @@ import { getGeminiModel, callGemini } from "@/lib/gemini";
 import { createServerSupabaseClient } from "@/lib/supabase";
 import { assertClientAccess } from "@/lib/authz";
 import { findCounterpartyWithKind } from "@/lib/counterparty-match";
-import { partnerByOpenAmount, partnerFromAiIndex, type OpenSalesInvoice } from "@/lib/deposit-partner";
-import { reconcileDeposits, type ReconcileResult } from "./payments";
+import { partnerByOpenAmount, partnerFromAiIndex, UNDECIDED_PARTNER_NAME, type OpenSalesInvoice } from "@/lib/deposit-partner";
 
 export type DepositSuggestion = {
   rowIdx: number;
@@ -78,7 +77,7 @@ async function getPartnersForClient(
     .from("business_partners")
     .select("id, name, aliases")
     .eq("client_id", clientId);
-  return (data ?? []) as Partner[];
+  return ((data ?? []) as Partner[]).filter((p) => p.name !== UNDECIDED_PARTNER_NAME);
 }
 
 /** 未入金の売上請求書の残り（請求額 − 消し込み済みの額） */
@@ -126,7 +125,6 @@ function buildSuggestions(
     const date = String(d.date ?? "").trim();
     const payer = String(d.payer ?? "").trim();
     const m = pickDepositPartner(payer, amount, d.partner, partners, open);
-    if (!m.id) warnings.push(`「${payer || "(振込人不明)"}」に一致する取引先が見つかりません。手動で選択してください。`);
     suggestions.push({
       rowIdx: d.rowIdx,
       date,
@@ -260,37 +258,4 @@ ${partnerListForPrompt(partners)}
     };
   }
   return buildSuggestions(parsed, partners, await getOpenSalesInvoices(supabase, clientId));
-}
-
-/**
- * 仕訳入力ページの銀行CSV取込から呼ばれる入金消込。
- * 各入金行の摘要から取引先を推定し、強マッチ（同一取引先・残額一致）の未払い請求書が
- * ある場合のみ payments + allocation を作成する（onlyWhenMatched=true）。
- * 取引先を推定できない/一致請求書が無い行は何もしない（仕訳は別途作成済み）。
- */
-export async function reconcileBankDeposits(
-  clientId: string,
-  rows: { date: string; amount: number; description: string }[]
-): Promise<ReconcileResult> {
-  await assertClientAccess(clientId);
-  const supabase = await createServerSupabaseClient();
-  const partners = await getPartnersForClient(supabase, clientId);
-  const open = await getOpenSalesInvoices(supabase, clientId);
-
-  const resolved = rows
-    .map((r) => {
-      // 名前で決まらなくても、未入金の請求書と金額がぴったり合う取引先が1社なら、その取引先とみなす
-      const m = pickDepositPartner(r.description ?? "", r.amount, null, partners, open);
-      if (!m.id) return null;
-      return {
-        payment_date: r.date,
-        amount: r.amount,
-        business_partner_id: m.id,
-        memo: r.description ?? null,
-      };
-    })
-    .filter((x): x is NonNullable<typeof x> => x !== null);
-
-  if (resolved.length === 0) return { created: 0, matched: 0, journalsCreated: 0, invoicesPaid: 0, errors: [] };
-  return reconcileDeposits(clientId, resolved, { onlyWhenMatched: true });
 }

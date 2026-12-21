@@ -2,6 +2,7 @@
 
 import { createServerSupabaseClient } from "@/lib/supabase";
 import type { Database } from "@/types/database";
+import { UNDECIDED_PARTNER_NAME } from "@/lib/deposit-partner";
 
 type PartnerRow = Database["public"]["Tables"]["business_partners"]["Row"];
 type PartnerInsert = Database["public"]["Tables"]["business_partners"]["Insert"];
@@ -16,7 +17,7 @@ export async function getPartners(clientId: string) {
     .order("name");
 
   if (error) throw new Error(error.message);
-  return data as PartnerRow[];
+  return (data as PartnerRow[]).filter((p) => p.name !== UNDECIDED_PARTNER_NAME);
 }
 
 export async function getPartner(id: string) {

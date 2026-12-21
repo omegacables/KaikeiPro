@@ -1,10 +1,12 @@
 "use server";
 
 import { createServerSupabaseClient, createAdminSupabaseClient } from "@/lib/supabase";
-import { assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
+import { assertClientAccess, assertClientWriter, resolveClientIdForRecord } from "@/lib/authz";
 import type { Database } from "@/types/database";
 import { assignPartnerSubAccounts } from "@/lib/partner-sub-accounts";
 import { splitInvoiceByRate } from "@/lib/tax-book";
+import { autoSettle } from "@/lib/settlement-store";
+import { releaseSettlements } from "@/lib/settlement-write";
 
 type InvoiceRow = Database["public"]["Tables"]["invoices"]["Row"];
 type InvoiceInsert = Database["public"]["Tables"]["invoices"]["Insert"];
@@ -210,7 +212,7 @@ export async function updateInvoice(id: string, input: InvoiceUpdate) {
 
 export async function deleteInvoice(id: string) {
   // サービスロールで仕訳を連動削除するため、先に所有権を確認する
-  await resolveClientIdForRecord("invoices", id);
+  const clientId = await resolveClientIdForRecord("invoices", id);
   const supabase = await createServerSupabaseClient();
   // 紐づく計上仕訳IDを取得（削除すると全帳簿からも消える）
   const { data: inv } = await supabase
@@ -219,6 +221,12 @@ export async function deleteInvoice(id: string) {
     .eq("id", id)
     .maybeSingle();
   const jeId = (inv as { journal_entry_id?: string | null } | null)?.journal_entry_id ?? null;
+  // 通帳の入金・支払いと突き合わせてあれば、先に元に戻す（消し込んだままだと請求書を消せない）
+  if (jeId) {
+    // 閲覧専用の人の操作で、突き合わせだけが戻ってしまわないように
+    await assertClientWriter(clientId);
+    await releaseSettlements(createAdminSupabaseClient(), [jeId]);
+  }
 
   // 請求書を削除（invoice_items はカスケード）
   const { data: deleted, error } = await supabase
@@ -253,6 +261,10 @@ export async function deleteAllInvoices(
   const jeIds = (invs ?? [])
     .map((i) => i.journal_entry_id)
     .filter((x): x is string => !!x);
+  if (jeIds.length > 0) {
+    await assertClientWriter(clientId);
+    await releaseSettlements(createAdminSupabaseClient(), jeIds);
+  }
 
   let deleteQuery = supabase
     .from("invoices")
@@ -272,7 +284,11 @@ export async function deleteAllInvoices(
 
 // ── 請求書発行 + 自動仕訳 ────────────────────────────────────────────────────
 
-export async function issueInvoiceWithJournal(invoiceId: string): Promise<void> {
+export async function issueInvoiceWithJournal(
+  invoiceId: string,
+  /** settle: false なら、計上だけして自動の突き合わせはしない（入金消込の画面で、組む相手を人が選んだとき） */
+  opts: { settle?: boolean } = {}
+): Promise<void> {
   const supabase = await createServerSupabaseClient();
 
   const { data: invoice, error: invError } = await supabase
@@ -281,7 +297,8 @@ export async function issueInvoiceWithJournal(invoiceId: string): Promise<void> 
     .eq("id", invoiceId)
     .single();
   if (invError || !invoice) throw new Error("請求書が見つかりません");
-  if (invoice.status !== "draft") throw new Error("下書き状態の請求書のみ発行できます");
+  if (invoice.journal_entry_id) throw new Error("この請求書はもう計上してあります");
+  if (invoice.status === "paid" || invoice.status === "void") throw new Error("入金済・無効の請求書は計上できません");
 
   const isPurchase = (invoice as { direction?: string }).direction === "purchase";
 
@@ -390,7 +407,7 @@ export async function issueInvoiceWithJournal(invoiceId: string): Promise<void> 
 
   const { error: updateError } = await supabase
     .from("invoices")
-    .update({ status: "issued" as const, journal_entry_id: journalEntry.id })
+    .update({ status: invoice.status === "draft" ? ("issued" as const) : invoice.status, journal_entry_id: journalEntry.id })
     .eq("id", invoiceId);
   if (updateError) throw new Error(`請求書更新エラー: ${updateError.message}`);
 
@@ -400,6 +417,9 @@ export async function issueInvoiceWithJournal(invoiceId: string): Promise<void> 
   } catch {
     // 後から元帳の「修正する」でも付けられる
   }
+
+  // 先に入っている入金・支払い（通帳や入金消込の画面から入れたもの）と突き合わせる
+  if (opts.settle !== false) await autoSettle(createAdminSupabaseClient(), invoice.client_id, [journalEntry.id], user.id);
 }
 
 // ── 得意先別売掛残高 ──────────────────────────────────────────────────────────
@@ -633,28 +653,4 @@ export async function getInvoiceStatusByClient(): Promise<InvoiceStatusSummary[]
 // 仕入請求書の未払（買掛）状況。
 export async function getPayableStatusByClient(): Promise<InvoiceStatusSummary[]> {
   return aggregateInvoiceStatus("purchase");
-}
-
-// ── 未払い請求書を取得（消込用） ──────────────────────────────────────────────
-
-/**
- * 未払い請求書を取得（消込用）
- * status が paid/void 以外 + payment_allocations で消込残額を算出可能
- */
-export async function getUnpaidInvoices(clientId: string) {
-  const supabase = await createServerSupabaseClient();
-  const { data, error } = await supabase
-    .from("invoices")
-    .select(`
-      *,
-      business_partners:business_partner_id ( id, name, type ),
-      payment_allocations ( id, allocated_amount )
-    `)
-    .eq("client_id", clientId)
-    .eq("direction", "sales")
-    .not("status", "in", '("paid","void")')
-    .order("due_date", { ascending: true });
-
-  if (error) throw new Error(error.message);
-  return data ?? [];
 }

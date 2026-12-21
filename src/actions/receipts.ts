@@ -1,9 +1,10 @@
 "use server";
 
+import { releaseSettlements } from "@/lib/settlement-write";
 import { createServerSupabaseClient, createAdminSupabaseClient } from "@/lib/supabase";
 import { fetchAllRows } from "@/lib/fetch-all";
 import { assertRecordsAccess } from "@/lib/authz";
-import type { Database } from "@/types/database";
+import type { Database, Json } from "@/types/database";
 import { getReviewReasons } from "@/lib/receipt-review";
 import { summarizeStatement, type StatementSummary, type SummaryLine } from "@/lib/statement-lines";
 
@@ -222,11 +223,13 @@ export async function deleteReceipts(ids: string[]): Promise<void> {
   await assertRecordsAccess("receipts", ids);
   const admin = createAdminSupabaseClient();
 
-  // 紐づく仕訳を取得
+  // 紐づく仕訳を取得。通帳・カードの明細から作った仕訳（領収書と突き合わせて1本にしたもの）は、
+  // お金の動きの記録なので残す（証憑とのつながりだけが外れる）
   const { data: journals } = await admin
     .from("journal_entries")
     .select("id")
-    .in("receipt_id", ids);
+    .in("receipt_id", ids)
+    .not("source", "in", "(bank,card)");
 
   const journalIds = (journals ?? []).map((j) => j.id);
 
@@ -240,6 +243,8 @@ export async function deleteReceipts(ids: string[]): Promise<void> {
       .select("id")
       .in("id", stmtEntryIds)
       .neq("status", "locked")
+      // 領収書と1本にした仕訳は、領収書が残っているので消さない
+      .is("receipt_id", null)
       .eq("metadata->>auto_registered", "true");
     journalIds.push(...(auto ?? []).map((e) => e.id as string));
   }
@@ -252,8 +257,17 @@ export async function deleteReceipts(ids: string[]): Promise<void> {
       .eq("status", "ignored");
   }
 
-  // 仕訳明細 → 仕訳を削除
+  // 仕訳明細 → 仕訳を削除（消す仕訳と突き合わせていた相手は、先に元に戻す）
   if (journalIds.length > 0) {
+    await releaseSettlements(admin, journalIds);
+    // 領収書の仕訳とつないであった、通帳・カードの行を「未仕訳」に戻す（お金は動いているので、もう一度仕訳にできるように）
+    const { data: linkedLines } = await admin.from("statement_lines").select("id, receipt_id, raw_data").in("journal_entry_id", journalIds);
+    const loose = (linkedLines ?? []).filter((l) => !ids.includes(l.receipt_id as string));
+    for (const l of loose) {
+      const raw = { ...((l.raw_data as Record<string, unknown> | null) ?? {}), auto_note: "つながっていた領収書が削除されました" } as Json;
+      await admin.from("statement_lines").update({ status: "pending", journal_entry_id: null, raw_data: raw }).eq("id", l.id);
+    }
+    if (loose.length > 0) await admin.from("receipts").update({ status: "reviewed" }).in("id", [...new Set(loose.map((l) => l.receipt_id as string))]);
     await admin.from("journal_entry_lines").delete().in("journal_entry_id", journalIds);
     await admin.from("journal_entries").delete().in("id", journalIds);
   }

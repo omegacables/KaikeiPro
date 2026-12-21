@@ -28,7 +28,7 @@ import {
   type JournalImportResult,
 } from "@/actions/journals";
 import { type BankCsvSuggestion } from "@/actions/bank-csv-ai";
-import { reconcileBankDeposits } from "@/actions/deposit-csv-ai";
+import { settleImported } from "@/actions/settlement";
 import { type JournalCsvSuggestion } from "@/actions/journal-csv-ai";
 import { getAccounts } from "@/actions/accounts";
 import { AiInbox, type InboxTable } from "@/components/ai-inbox/ai-inbox";
@@ -299,7 +299,7 @@ export default function JournalsPage() {
 
   /**
    * 明細の行を仕訳にする。auto は、人の確認なしでAIが登録するとき（自信のある行だけ）。
-   * 入金行は、未入金の請求書とぴったり合えば消し込む。
+   * 登録したら、先に入っている請求書・領収書と突き合わせる（消込）。
    */
   const registerBankRows = async (rows: BankCsvSuggestion[], kind: "bank" | "card", cardAccountId: string | null, auto: boolean): Promise<JournalImportResult> => {
     // 仕訳CSVの取込と同じ登録の仕組みを使う（何行でも・税区分・補助科目つき）
@@ -320,18 +320,13 @@ export default function JournalsPage() {
       })),
       kind === "card" ? { source: "card", cardAccountId, auto } : { source: "bank", auto }
     );
-    if (reconcileOnImport && kind === "bank") {
-      const made = new Set(result.entries.map((e) => e.index));
-      const deposits = rows
-        .filter((s, i) => made.has(i) && s.direction === "in")
-        .map((s) => ({ date: s.date, amount: s.amount, description: s.memo || s.description }));
-      if (deposits.length > 0) {
-        try {
-          const rc = await reconcileBankDeposits(id, deposits);
-          if (rc.created > 0) setReconcileMsg(`入金消込: ${rc.created}件を入金登録（うち${rc.matched}件を自動消込）`);
-        } catch {
-          // 消込の失敗は仕訳作成に影響させない
-        }
+    if (reconcileOnImport && result.entries.length > 0) {
+      // 突き合わせの失敗は、仕訳の登録に影響させない
+      const r = await settleImported(id, result.entries.map((e) => e.id)).catch(() => null);
+      if (r?.ok && r.data.settled + r.data.merged > 0) {
+        setReconcileMsg(
+          `先に入っていた請求書・領収書と突き合わせました（消込 ${r.data.settled}件${r.data.merged ? `・同じ取引を1本にまとめたもの ${r.data.merged}件` : ""}）`
+        );
       }
     }
     return result;
@@ -1041,14 +1036,14 @@ export default function JournalsPage() {
                   カードを登録しておくと、ここで登録した行がカード取引の画面にも載ります（カード取引の画面の「カードを登録」）。
                 </p>
               )}
-              {bankKind === "bank" && <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+              <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
                 <input
                   type="checkbox"
                   checked={reconcileOnImport}
                   onChange={(e) => setReconcileOnImport(e.target.checked)}
                 />
-                入金行を入金消込にも登録
-              </label>}
+                請求書・領収書と自動で突き合わせる
+              </label>
               <Button
                 size="sm"
                 onClick={handleBankImport}
