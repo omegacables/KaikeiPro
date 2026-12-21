@@ -15,6 +15,7 @@ import { getExecutiveSummary, type ExecutiveSummary, type MonthPoint } from "@/a
 import { cn, formatDate, formatCurrency } from "@/lib/utils";
 import { switchCompany, useAuth } from "@/components/providers/auth-provider";
 import { selectClient, useSelectedClient } from "@/lib/selected-client";
+import { getAssetSuggestions } from "@/actions/asset-suggestions";
 import { IncomeSummary } from "@/components/dashboard/income-summary";
 
 const EMPTY_BALANCE: BalanceSummary = {
@@ -168,11 +169,18 @@ const PENDING_KINDS: {
     // 明細行は証憑管理の画面で扱う（専用ページは無い）
     href: (id) => `/clients/${id}/receipts`,
   },
+  {
+    key: "assets",
+    label: "固定資産に登録するもの",
+    why: "10万円以上の買い物をAIが見つけました",
+    count: (w) => w.assetSuggestions,
+    href: (id) => `/clients/${id}/assets`,
+  },
 ];
 
 export default function DashboardPage() {
   const { data: allReviewCounts, loading: loadingReview } = useData(getReviewCountsByClient, []);
-  const { data: allPendingWork, loading: loadingPending } = useData(getPendingWorkByClient, []);
+  const { data: allPendingWork, loading: loadingPending, refetch: refetchPending } = useData(getPendingWorkByClient, []);
   const { data: allTaxItems, loading: loadingTax } = useData(getTaxCalendar, []);
   const { data: allInvoiceStatus, loading: loadingInvoice } = useData(getInvoiceStatusByClient, []);
   const { data: allPayableStatus, loading: loadingPayable } = useData(getPayableStatusByClient, []);
@@ -210,6 +218,18 @@ export default function DashboardPage() {
     setShowAll(false);
   }
 
+  // 見ている会社の仕訳から固定資産らしいものを探し、見つかれば「未処理の作業」に出す（読み込みは待たせない）
+  useEffect(() => {
+    if (!selectedClient) return;
+    let alive = true;
+    getAssetSuggestions(selectedClient).then((r) => {
+      if (alive && r.ok && r.data.items.length > 0) refetchPending();
+    });
+    return () => {
+      alive = false;
+    };
+  }, [selectedClient, refetchPending]);
+
   const reviewCounts = allReviewCounts.filter(isShown);
   const pendingWork = allPendingWork.filter(isShown);
   const taxItems = allTaxItems.filter(isShown);
@@ -220,7 +240,7 @@ export default function DashboardPage() {
   const taxLoading = loadingTax || waiting;
   const invoiceLoading = loadingInvoice || waiting;
   const payableLoading = loadingPayable || waiting;
-  const pendingTotal = pendingWork.reduce((n, w) => n + w.needsReviewJournals + w.pendingStatementLines, 0);
+  const pendingTotal = pendingWork.reduce((n, w) => n + PENDING_KINDS.reduce((s, k) => s + k.count(w), 0), 0);
   // 1社だけのときは「社」ではなく請求書の件数を出す
   const unpaidLabel = (rows: { unpaidCount: number }[]) => (only === null ? `${rows.length}社` : `${rows.reduce((n, r) => n + r.unpaidCount, 0)}件`);
 

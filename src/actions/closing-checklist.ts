@@ -96,7 +96,23 @@ export async function getClosingChecklist(
         }
   );
 
-  // --- 2. 減価償却 ---
+  // --- 2. 固定資産・減価償却 ---
+  const { count: assetSuggestions } = await admin
+    .from("journal_entries")
+    .select("id", { count: "exact", head: true })
+    .eq("client_id", clientId)
+    .eq("metadata->>asset_open", "true")
+    .gte("entry_date", periodStart)
+    .lte("entry_date", periodEnd);
+  if (assetSuggestions) {
+    items.push({
+      key: "asset_suggestions",
+      label: "固定資産の登録",
+      status: "todo",
+      detail: `固定資産に登録するか答えていない買い物が ${assetSuggestions} 件あります。「固定資産・減価償却」の画面で、登録するか選んでください。`,
+      amount: null,
+    });
+  }
   const dep = await getDepreciationSummary(clientId, periodEnd);
   const depPosted = lines
     .filter((l) => l.name.includes("減価償却費") && l.debit > 0)

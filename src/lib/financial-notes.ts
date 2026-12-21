@@ -38,7 +38,7 @@ export function depreciationNote(methods: string[]): string {
   const extra: string[] = [];
   if (m.has("lump_sum")) extra.push("取得価額10万円以上20万円未満の減価償却資産は、3年間で均等償却している。");
   if (m.has("small_immediate"))
-    extra.push("取得価額30万円未満の減価償却資産は、租税特別措置法の特例により取得時に全額を費用処理している。");
+    extra.push("取得価額40万円未満（令和8年3月31日以前に取得したものは30万円未満）の減価償却資産は、租税特別措置法の特例により取得時に全額を費用処理している。");
   return [base, ...extra.map((t, i) => (i === 0 ? `なお、${t}` : `また、${t}`))].join("");
 }
 

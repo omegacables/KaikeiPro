@@ -10,7 +10,7 @@ describe("個別注記表", () => {
   it("一括償却資産・少額減価償却資産の特例を使っていれば書き足す", () => {
     const t = depreciationNote(["straight_line", "lump_sum", "small_immediate"]);
     expect(t).toContain("なお、取得価額10万円以上20万円未満");
-    expect(t).toContain("また、取得価額30万円未満");
+    expect(t).toContain("また、取得価額40万円未満");
   });
   it("消費税は税抜・税込を書き分け、自己株式が無ければその旨", () => {
     const n = buildNotes({ depreciationMethods: [], taxAccounting: "inclusive", hasTreasuryStock: false });

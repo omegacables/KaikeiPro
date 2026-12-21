@@ -20,6 +20,8 @@ export type PendingWork = {
   needsReviewJournals: number;
   /** 取り込んだが仕訳にしていない銀行・カード明細の行 */
   pendingStatementLines: number;
+  /** 固定資産に登録するかどうか、答えていない提案（src/actions/asset-suggestions.ts） */
+  assetSuggestions: number;
 };
 
 export async function getPendingWorkByClient(): Promise<PendingWork[]> {
@@ -34,10 +36,10 @@ export async function getPendingWorkByClient(): Promise<PendingWork[]> {
   if (!clients || clients.length === 0) return [];
 
   // 顧問先ごとに問い合わせると往復が件数分に増える。
-  // 2回だけ引いて、顧問先ごとの集計は取得後に行う。
+  // 種類ごとに1回だけ引いて、顧問先ごとの集計は取得後に行う。
   type IdRow = { client_id: string };
 
-  const [journals, statementLines] = await Promise.all([
+  const [journals, statementLines, assets] = await Promise.all([
     fetchAllRows<IdRow>((from, to) =>
       supabase
         .from("journal_entries")
@@ -58,6 +60,16 @@ export async function getPendingWorkByClient(): Promise<PendingWork[]> {
         error: { message: string } | null;
       }>
     ),
+    fetchAllRows<IdRow>((from, to) =>
+      supabase
+        .from("journal_entries")
+        .select("client_id")
+        .eq("metadata->>asset_open", "true")
+        .range(from, to) as unknown as PromiseLike<{
+        data: IdRow[] | null;
+        error: { message: string } | null;
+      }>
+    ),
   ]);
 
   const tally = (rows: { client_id: string }[]) => {
@@ -68,6 +80,7 @@ export async function getPendingWorkByClient(): Promise<PendingWork[]> {
 
   const journalMap = tally(journals);
   const lineMap = tally(statementLines);
+  const assetMap = tally(assets);
 
   return clients
     .map((c) => ({
@@ -75,7 +88,8 @@ export async function getPendingWorkByClient(): Promise<PendingWork[]> {
       client_name: c.name as string,
       needsReviewJournals: journalMap.get(c.id as string) ?? 0,
       pendingStatementLines: lineMap.get(c.id as string) ?? 0,
+      assetSuggestions: assetMap.get(c.id as string) ?? 0,
     }))
     // 何も無い顧問先は出さない（並べても読むところが無い）
-    .filter((r) => r.needsReviewJournals + r.pendingStatementLines > 0);
+    .filter((r) => r.needsReviewJournals + r.pendingStatementLines + r.assetSuggestions > 0);
 }

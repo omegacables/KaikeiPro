@@ -64,6 +64,7 @@ import {
   type AssetInput,
 } from "@/actions/assets";
 import { useClosingPeriodKey } from "@/lib/use-closing-period";
+import { AssetSuggestions } from "./asset-suggestions";
 
 const fieldCls = "w-full px-2 py-1.5 rounded-lg border border-border bg-card text-foreground text-sm";
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : "保存に失敗しました");
@@ -157,6 +158,8 @@ export default function AssetsPage() {
           読み込み中...
         </div>
       )}
+
+      <AssetSuggestions key={id} clientId={id} canWrite={canWrite} onRegistered={reload} />
 
       {book && editing && (
         <AssetForm
@@ -1418,7 +1421,7 @@ function AssetForm({
               定率法（初めに多く、だんだん少なく）
             </option>
             <option value="lump_sum">一括償却資産（20万円未満・3年で均等）</option>
-            <option value="small_immediate">少額減価償却資産（30万円未満・全額を経費）</option>
+            <option value="small_immediate">少額減価償却資産（40万円未満・全額を経費。2026年3月までの取得は30万円未満）</option>
           </select>
           {slOnly && <span className="block text-[11px] text-muted-foreground mt-1">{slOnly}</span>}
         </label>

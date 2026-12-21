@@ -41,7 +41,9 @@ import {
   type DepreciationRounding,
   type ScheduleRow,
 } from "@/lib/depreciation";
+import { smallAssetLimit } from "@/lib/asset-suggest";
 import { specialMeasure } from "@/lib/special-measures";
+import { releaseSuggestedAsset } from "@/actions/asset-suggestions";
 import { deleteJournalEntries } from "@/actions/journals";
 import type { Database } from "@/types/database";
 
@@ -327,8 +329,8 @@ async function computeBook(clientId: string, periodKey?: string): Promise<Deprec
     if (current && current.excess > 0) warnings.push("償却限度額を超えています。超えた分は損金になりません（償却超過額）");
     if (kind === "lump" && Number(a.acquisition_cost) >= 200_000)
       warnings.push("一括償却資産にできるのは、取得価額が20万円未満の資産です");
-    if (kind === "immediate" && Number(a.acquisition_cost) >= 300_000)
-      warnings.push("少額減価償却資産にできるのは、取得価額が30万円未満の資産です");
+    if (kind === "immediate" && Number(a.acquisition_cost) >= smallAssetLimit(a.acquisition_date))
+      warnings.push(`少額減価償却資産にできるのは、取得価額が${smallAssetLimit(a.acquisition_date) / 10_000}万円未満の資産です`);
     if (kind === "immediate")
       warnings.push("少額減価償却資産の特例は、中小企業者等（青色申告）だけが使えます。別表十六(七)の添付が必要です");
     if (current && current.specialShortfall > 0)
@@ -609,8 +611,10 @@ export async function deleteAsset(clientId: string, assetId: string): Promise<vo
     .eq("asset_id", assetId)
     .not("journal_entry_id", "is", null);
   if ((count ?? 0) > 0) throw new Error("減価償却の仕訳を作った資産は削除できません。売却・除却として登録してください");
-  const { error } = await db.from("fixed_assets").delete().eq("id", assetId).eq("client_id", clientId);
+  const { data: deleted, error } = await db.from("fixed_assets").delete().eq("id", assetId).eq("client_id", clientId).select("id");
   if (error) throw new Error(error.message);
+  // 提案から登録した資産なら、仕訳の科目を元に戻す
+  if ((deleted ?? []).length > 0) await releaseSuggestedAsset(clientId, assetId);
 }
 
 // ---------------------------------------------------------------------------
