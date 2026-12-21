@@ -333,6 +333,13 @@ describe("段型（項目名の行のすぐ下に金額の行が並ぶ明細）"
   });
 });
 
+describe("マイナスの記号", () => {
+  it("文字の種類が違っても、マイナスの金額として読む", () => {
+    for (const code of [0x2d, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2212, 0xad]) expect(parseAmount(`${String.fromCharCode(code)}470`), code.toString(16)).toBe(-470);
+    expect(parseAmount("-")).toBe(0);
+  });
+});
+
 describe("社会保険料の調整", () => {
   const slip = (adjust: string, total: string, net: string) => [
     ["給与明細書（２０２５年１２月分）"],

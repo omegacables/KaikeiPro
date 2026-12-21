@@ -98,7 +98,8 @@ export function classifyLabel(raw: string): Field | null {
 
 /** 金額を読む。「250,000」「¥250,000」「250000円」「△1,000」「(1,000)」「-」（0）。読めなければ null */
 export function parseAmount(raw: string): number | null {
-  let s = (raw ?? "").normalize("NFKC").trim();
+  // マイナスの記号は、ファイルによって文字の種類が違う（ハイフン・ダッシュ・数学のマイナス・見えないハイフン）
+  let s = (raw ?? "").normalize("NFKC").trim().replace(/^[\u2010\u2011\u2012\u2013\u2014\u2212\u00ad](?=[¥￥\d])/, "-");
   if (!s) return null;
   if (/^[-‐−ー―]$/.test(s)) return 0;
   let neg = false;
