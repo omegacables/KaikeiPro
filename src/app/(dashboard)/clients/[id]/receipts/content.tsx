@@ -2126,6 +2126,8 @@ const lineStatusConfig: Record<
   journalized: { label: "処理済み", variant: "success" },
   ignored: { label: "除外", variant: "muted" },
 };
+/** 仕訳にしたが、用途をまだ確かめていない行（要確認ボックスで聞いている） */
+const lineReviewStatus = { label: "要確認", variant: "warning" } as const;
 
 function StatementLinesSection({
   receiptId,
@@ -2325,7 +2327,7 @@ function StatementLinesSection({
                 {lines.map((l) => {
                   const isDeposit = l.direction === "deposit";
                   const abs = Math.abs(l.amount);
-                  const st = lineStatusConfig[l.status];
+                  const st = l.status === "journalized" && l.needs_review ? lineReviewStatus : lineStatusConfig[l.status];
                   return (
                     <tr
                       key={l.id}
@@ -2361,7 +2363,7 @@ function StatementLinesSection({
                         {!isDeposit ? formatCurrency(abs) : ""}
                       </td>
                       <td className="px-2 py-2 text-center">
-                        <Badge variant={st.variant} className="text-[10px]">{st.label}</Badge>
+                        <Badge variant={st.variant} className="text-[10px] whitespace-nowrap">{st.label}</Badge>
                       </td>
                       <td className="px-2 py-2 text-center">
                         {l.status === "pending" && (
