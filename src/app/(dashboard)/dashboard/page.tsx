@@ -14,6 +14,7 @@ import { getBalanceSummary, type BalanceSummary } from "@/actions/ledgers";
 import { getExecutiveSummary, type ExecutiveSummary, type MonthPoint } from "@/actions/executive-summary";
 import { cn, formatDate, formatCurrency } from "@/lib/utils";
 import { switchCompany, useAuth } from "@/components/providers/auth-provider";
+import { selectClient, useSelectedClient } from "@/lib/selected-client";
 import { IncomeSummary } from "@/components/dashboard/income-summary";
 
 const EMPTY_BALANCE: BalanceSummary = {
@@ -178,19 +179,22 @@ export default function DashboardPage() {
 
   // 見ている会社
   const { data: clients, loading: clientsLoading } = useData(getClients, []);
-  const [selectedClient, setSelectedClient] = useState<string>("");
-  // 顧問先のユーザーは、メニューで選んでいる会社を出す（一覧の1番目だと、別の会社の数字が出てしまう）
   const { user, loading: authLoading } = useAuth();
-  useEffect(() => {
-    if (!selectedClient && clients.length > 0 && !authLoading) {
-      setSelectedClient(clients.find((c) => c.id === user?.clientId)?.id ?? clients[0].id);
-    }
-  }, [clients, selectedClient, authLoading, user?.clientId]);
+  // 顧問先のユーザーはログイン中の会社、事務所の人は左のメニューの「選択中の顧問先」と同じ会社を出す
+  const savedClient = useSelectedClient(user?.id ?? null);
+  const wanted = user?.role === "client" ? user.clientId : savedClient;
+  const selectedClient = authLoading ? "" : clients.find((c) => c.id === wanted)?.id ?? clients[0]?.id ?? "";
 
   // 作業のカードに出す会社。顧問先のユーザーは、いつも選んでいる会社だけ。
   // 税理士事務所は、顧問先全体を見渡すのが仕事なので「すべて」から始め、会社を選んだらその会社だけにする
   const isFirm = !authLoading && !!user && user.role !== "client";
   const [showAll, setShowAll] = useState(true);
+  // 左のメニューで顧問先を選び直したときも、その会社だけにする（最初に決まったときは「すべて」のまま）
+  const [shownClient, setShownClient] = useState("");
+  if (selectedClient && selectedClient !== shownClient) {
+    setShownClient(selectedClient);
+    if (shownClient) setShowAll(false);
+  }
   const only = isFirm && showAll ? null : selectedClient;
   // どの会社を出すか決まるまでは、読み込み中にする（別の会社の件数を一瞬でも出さない）
   const waiting = authLoading || (only === "" && (clientsLoading || clients.length > 0));
@@ -202,7 +206,7 @@ export default function DashboardPage() {
       if (id !== user.clientId) switchCompany(user.id, id, "/dashboard");
       return;
     }
-    setSelectedClient(id);
+    selectClient(user?.id ?? null, id);
     setShowAll(false);
   }
 

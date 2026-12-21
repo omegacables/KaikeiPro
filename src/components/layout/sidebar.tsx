@@ -39,6 +39,7 @@ import { cn } from "@/lib/utils";
 import { useAuth, switchCompany } from "@/components/providers/auth-provider";
 import { scopedGetItem, scopedSetItem } from "@/lib/scoped-storage";
 import { loadClients } from "@/lib/client-cache";
+import { selectClient, useSelectedClient } from "@/lib/selected-client";
 import { useMobileNav } from "@/components/layout/mobile-nav";
 import { IconButton } from "@/components/ui/icon-button";
 
@@ -241,8 +242,8 @@ export function Sidebar() {
   const clientIdMatch = pathname.match(/^\/clients\/([^/]+)/);
   const urlClientId = clientIdMatch ? clientIdMatch[1] : null;
 
-  // Selected client: prefer URL match, then localStorage
-  const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
+  // 選択中の顧問先: 開いている画面の会社 → 覚えてある会社（ダッシュボードと共通）→ 一覧の1番目
+  const savedClientId = useSelectedClient(user?.id ?? null);
 
   useEffect(() => {
     // ヘッダーと同じキャッシュを使う（同じ一覧を2回取りに行かない）
@@ -250,16 +251,6 @@ export function Sidebar() {
       .then((data) => {
         const opts = data.map((c) => ({ id: c.id, name: c.name, entity_type: c.entity_type }));
         setClients(opts);
-
-        // Initialize selected client (user-scoped)
-        const savedId = typeof window !== "undefined" ? scopedGetItem(user?.id ?? null, "selected_client") : null;
-        if (urlClientId) {
-          setSelectedClientId(urlClientId);
-        } else if (savedId && opts.some((c) => c.id === savedId)) {
-          setSelectedClientId(savedId);
-        } else if (opts.length > 0) {
-          setSelectedClientId(opts[0].id);
-        }
       })
       .catch(() => {
         // DB not available
@@ -267,25 +258,21 @@ export function Sidebar() {
       .finally(() => setLoadingClients(false));
     // ログインした人が分かったら読み直す（最初の読み込みが空で終わっていても、「選択中の会社」が出るように）。
     // 読めていればキャッシュから返るので、サーバーへの往復は増えない
-  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
-  // Sync URL clientId → selectedClientId
   // 開いた会社を覚えておく。マイアカウントなど会社を選ばない画面へ行って戻っても、別の会社に切り替わらないように
   useEffect(() => {
-    if (!urlClientId) return;
-    if (urlClientId !== selectedClientId) setSelectedClientId(urlClientId);
-    scopedSetItem(user?.id ?? null, "selected_client", urlClientId);
-  }, [urlClientId, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (urlClientId) selectClient(user?.id ?? null, urlClientId);
+  }, [urlClientId, user?.id]);
 
-  const activeClientId = urlClientId ?? selectedClientId;
+  const activeClientId = urlClientId ?? (clients.some((c) => c.id === savedClientId) ? savedClientId : clients[0]?.id ?? null);
   const selectedClient = clients.find((c) => c.id === activeClientId);
 
   function handleSelectClient(clientId: string) {
-    setSelectedClientId(clientId);
     setDropdownOpen(false);
-    scopedSetItem(user?.id ?? null, "selected_client", clientId);
-    // Navigate to the client detail page
-    router.push(`/clients/${clientId}`);
+    selectClient(user?.id ?? null, clientId);
+    // ダッシュボードを見ているときは、その場で中身だけを切り替える。ほかの画面では、その会社の画面を開く
+    if (pathname !== "/dashboard") router.push(`/clients/${clientId}`);
   }
 
   async function handleLogout() {
