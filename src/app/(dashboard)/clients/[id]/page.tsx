@@ -24,7 +24,8 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ProgressBar } from "@/components/ui/progress-bar";
-import { getClient } from "@/actions/clients";
+import { getClient, getClientFirmName } from "@/actions/clients";
+import { isSuperAdmin } from "@/lib/authz";
 import { getRecentJournals } from "@/actions/journals";
 import { getFirms } from "@/actions/firms";
 import { formatCurrency, getInitials } from "@/lib/utils";
@@ -80,11 +81,17 @@ export default async function ClientDetailPage({
   };
   let recentJournals: { date: string; description: string; debit: string; credit: string; amount: number; source: string; sourceLabel: string }[] = [];
   let firms: { id: string; name: string }[] = [];
+  let firmName: string | null = null;
+  let canAssignFirm = false;
   try {
-    const [client, allFirms] = await Promise.all([
+    const [client, allFirms, currentFirm, superAdmin] = await Promise.all([
       getClient(id),
       getFirms(),
+      getClientFirmName(id),
+      isSuperAdmin(),
     ]);
+    firmName = currentFirm;
+    canAssignFirm = superAdmin;
     firms = allFirms.map((f) => ({ id: f.id, name: f.name }));
     clientData = {
       id: client.id,
@@ -154,9 +161,10 @@ export default async function ClientDetailPage({
             </div>
             <div className="mt-2">
               <FirmAssignment
+                canEdit={canAssignFirm}
                 clientId={id}
                 currentFirmId={clientData.firm_id}
-                currentFirmName={firms.find((f) => f.id === clientData.firm_id)?.name ?? null}
+                currentFirmName={firmName}
                 firms={firms}
               />
             </div>

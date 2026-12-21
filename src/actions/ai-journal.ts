@@ -10,11 +10,12 @@ import { lookupLearnedRules, recordLearnedRule } from "./learned-rules";
 import { TAX_CATEGORY_LIST, sanitizeTaxCategory, alignTransitionTaxCategory } from "@/lib/tax-category";
 import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { loadEntertainmentContext } from "@/lib/entertainment-db";
-import { isEntertainmentAccount, isEntertainmentKind } from "@/lib/entertainment";
+import { isEntertainmentAccount, isEntertainmentKind, perPersonLimit } from "@/lib/entertainment";
 import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
 import { assignPartnerSubAccounts } from "@/lib/partner-sub-accounts";
 import { findPayableAccountId } from "@/lib/card-payable";
 import { autoJournalNeedsReview } from "@/lib/auto-journal-review";
+import { AUTO_CONFIRM_CONFIDENCE, cleanQuestion, documentReviewReasons } from "@/lib/auto-approve";
 import { addMissingWithholding, amountsMatchDocument, pickWithholdingAccount } from "@/lib/withholding";
 
 /**
@@ -178,6 +179,7 @@ ${accountList}
    - 交際費・会議費・福利厚生費などの判断は、下の「この会社の交際費の決まり」を優先すること
 4-2. 飲食・贈答の行には entertainment_kind と attendees を付ける:
    - 取引先などとの飲食で、人数が分かり 1人当たりの額（費用の行の額 ÷ 人数）が基準額以下 → 科目は「${ent.settings.underLimitAccount}」、entertainment_kind="dining_under_limit"、attendees=人数
+   - 合計が基準額以下の飲食（喫茶店・ランチなど）は、何人でも1人当たりが基準額以下なので人数を聞かない → 科目は「${ent.settings.underLimitAccount}」、entertainment_kind="dining_under_limit"、attendees=null、question=null
    - 取引先などとの飲食で基準額を超える、または人数が分からない → 接待交際費、entertainment_kind="dining"、attendees=人数（不明なら null）。人数が分からないときは question で「どなたと何人か」を聞く
    - 社内の人だけの飲食は基準額以下でも除けない（全員参加なら福利厚生費・一部なら接待交際費）。社内か取引先か分からなければ question で聞く
    - 贈答（お中元・お歳暮・手土産）→ gift、ゴルフ・旅行の招待 → golf、慶弔・見舞い → condolence、その他の交際費 → other
@@ -209,7 +211,8 @@ ${TAX_CATEGORY_PROMPT}
    - 摘要に原通貨金額とレートを記載（例: 「$40.98 @150.32」）
    - 海外取引は消費税がかからないため、仮払消費税は計上しない
 8. question（利用者への質問）は、利用者が知っている**事実**だけを聞く: 何に使ったか・誰と何人か・もう払ったか・支払方法・書類の読めない文字。
-   利用者は経理を知らないので、科目・税区分・源泉徴収の要否など経理の判断は聞かない。書類から最も妥当なものに決めること
+   利用者は経理を知らないので、科目・税区分・源泉徴収の要否など経理の判断は聞かない。書類から最も妥当なものに決めること。
+   質問があると人の確認待ちになって止まるので、書類から常識で用途が分かるもの（文房具・交通費・切手・光熱費・カフェでの少額の飲食など）は聞かずに決め、null にする
    （「この科目で合っていますか？」のような質問はしない）。事実が分かっていて迷いが無ければ null
 
 ## この会社の交際費の決まり
@@ -301,6 +304,7 @@ JSONのみ返してください。`;
   if (!jsonMatch) throw new Error("仕訳提案のJSON解析に失敗しました");
 
   const suggestion = JSON.parse(jsonMatch[0]) as AiJournalSuggestion;
+  suggestion.question = cleanQuestion(suggestion.question);
 
   // 経過措置の区分の割合を、取引の日に合わせる（AIが古い割合を選んでも、日付で決まる割合に直す）
   if (Array.isArray(suggestion.lines)) {
@@ -331,7 +335,7 @@ JSONのみ返してください。`;
     .eq("id", receiptId);
 
   // 5. AI提案を自動で仕訳帳に記録
-  await autoCreateJournalFromSuggestion(receiptId, receipt, suggestion, accounts ?? [], memo);
+  await autoCreateJournalFromSuggestion(receiptId, receipt, suggestion, accounts ?? [], memo, perPersonLimit(suggestion.entry_date ?? ocrResult.date ?? new Date().toISOString().slice(0, 10), ent.settings));
 
   return suggestion;
 }
@@ -357,7 +361,9 @@ async function autoCreateJournalFromSuggestion(
   receipt: { client_id: string; uploaded_by: string; ocr_result?: unknown },
   suggestion: AiJournalSuggestion,
   accounts: { id: string; name: string; code: string }[],
-  memo?: string | null
+  memo: string | null | undefined,
+  /** 飲食の1人当たりの基準額（この会社の設定か、法律の額） */
+  diningLimit: number
 ): Promise<void> {
   console.log(`[ai-journal] autoCreateJournal開始: ${receiptId}, 科目数=${accounts.length}`);
   const admin = createAdminSupabaseClient();
@@ -386,9 +392,10 @@ async function autoCreateJournalFromSuggestion(
     throw new Error(msg);
   }
 
-  // 自動記帳の信頼性チェック: 信頼度が低い／貸借不一致／OCR合計と金額が不整合な場合は
-  // 「要確認(needs_review)」を立て、人手レビューへ回す（プロンプトインジェクション等で
-  // 不正な仕訳がノーチェックで計上されるのを防ぐ）。
+  // 自動記帳の信頼性チェック: 信頼度が低い／貸借不一致／OCR合計と金額が不整合な場合や、
+  // 書類そのものがあやしい（ぼやけ・手書き・重複・枚数が合わない）場合は「要確認(needs_review)」を立て、
+  // 人手レビューへ回す（プロンプトインジェクション等で不正な仕訳がノーチェックで計上されるのを防ぐ）。
+  // どれにも当たらなければ、人の確認なしで確認済にする（決まりは src/lib/auto-approve.ts）
   const ocr = (receipt.ocr_result ?? null) as OcrResult | null;
   const totalDebit = suggestion.lines.reduce((s, l) => s + (l.debit_amount || 0), 0);
   const totalCredit = suggestion.lines.reduce((s, l) => s + (l.credit_amount || 0), 0);
@@ -397,11 +404,20 @@ async function autoCreateJournalFromSuggestion(
   // 源泉徴収のある請求書は「差引請求額＋源泉税＝借方合計」になるので、それも合っているとみなす
   const amountsReconcile = amountsMatchDocument(totalDebit, ocrTotal, ocr?.withholding_tax);
   // 交際費の飲食で人数が分からないもの、AIが質問を残したものも人手で確かめる
-  const entertainmentUnknown = suggestion.lines.some(
-    (l) => isEntertainmentAccount(l.account_name) && l.entertainment_kind === "dining" && !l.attendees
-  );
-  const needsReview =
-    suggestion.confidence < 0.7 || !balanced || !amountsReconcile || entertainmentUnknown || Boolean(suggestion.question);
+  // （合計が1人当たりの基準額以下なら、何人でも基準額以下なので聞かない）
+  const smallDining = ocrTotal !== null && ocrTotal <= diningLimit && suggestion.lines.some((l) => /^dining/.test(l.entertainment_kind ?? ""));
+  if (smallDining) suggestion.question = null;
+  const entertainmentUnknown =
+    !smallDining && suggestion.lines.some((l) => isEntertainmentAccount(l.account_name) && l.entertainment_kind === "dining" && !l.attendees);
+  const reviewReasons: string[] = [
+    ...documentReviewReasons(ocr),
+    ...(suggestion.confidence >= AUTO_CONFIRM_CONFIDENCE ? [] : ["confidence"]),
+    ...(balanced ? [] : ["balance"]),
+    ...(amountsReconcile ? [] : ["amount"]),
+    ...(entertainmentUnknown ? ["entertainment"] : []),
+    ...(suggestion.question ? ["question"] : []),
+  ];
+  const needsReview = reviewReasons.length > 0;
 
   // 仕訳エントリー作成
   const { data: entry, error: entryError } = await admin
@@ -410,11 +426,12 @@ async function autoCreateJournalFromSuggestion(
       client_id: receipt.client_id,
       entry_date: suggestion.entry_date,
       description: suggestion.description,
-      status: "draft",
+      status: needsReview ? "draft" : "confirmed",
       source: "ai",
       receipt_id: receiptId,
       created_by: receipt.uploaded_by,
       needs_review: needsReview,
+      metadata: needsReview ? { auto_registered: true, review_reasons: reviewReasons } : { auto_registered: true },
     })
     .select()
     .single();

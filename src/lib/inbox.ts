@@ -6,6 +6,7 @@
  */
 
 import { isEntertainmentAccount } from "@/lib/entertainment";
+import { OCR_REVIEW_CONFIDENCE } from "./auto-approve";
 import { amountsMatchDocument } from "@/lib/withholding";
 
 export type InboxFileKind = "image" | "pdf" | "table" | "unsupported";
@@ -144,12 +145,18 @@ export type ReviewOcr = {
   possible_duplicate?: boolean;
   document_type?: string;
   withholding_tax?: number;
+  handwritten?: boolean;
+  count_check?: { seen: number; read: number };
+  /** 写真の中の何件目か */
+  photo_index?: number;
 };
 
 export type ReviewJournal = {
   needsReview: boolean;
   description: string | null;
   question?: string | null;
+  /** 要確認にした理由（src/lib/auto-approve.ts の書類の理由と、confidence・amount など） */
+  reasons?: string[];
   lines: { accountName: string; debit: number; credit: number; entertainmentKind: string | null; attendees: number | null }[];
 } | null;
 
@@ -169,7 +176,7 @@ const yen = (n: number) => `${Math.round(n).toLocaleString()}円`;
 
 /**
  * 読み取った証憑と作った仕訳から、利用者に聞くことを1つ決める（無ければ null）。
- * いちばん大事なものを先に聞く: 読めない → 重複 → 交際費の人数 → 源泉徴収 → 読み取りにくい → 科目の迷い → 仕訳にしない書類
+ * いちばん大事なものを先に聞く: 読めない → 重複 → 写真の枚数 → 交際費の人数 → 源泉徴収 → 読み取りにくい・手書き → 科目の迷い → 仕訳にしない書類
  */
 export function reviewQuestionFor(p: {
   fileName: string;
@@ -199,7 +206,19 @@ export function reviewQuestionFor(p: {
       options: ["別の取引です", "重複しています"],
     };
   }
-  const entLine = p.journal?.lines.find((l) => isEntertainmentAccount(l.accountName) && l.entertainmentKind === "dining" && !l.attendees);
+  if (o.count_check) {
+    // 枚数は写真ごとに1回だけ聞く（1件目で聞く）。ほかの件は、ほかに理由があるときだけ下で聞く
+    if ((o.photo_index ?? 1) === 1) {
+      return {
+        reason: "other",
+        title: "写真の枚数の確認",
+        question: `「${p.fileName}」には${o.count_check.seen}枚写っているように見えますが、${o.count_check.read}件を読み取りました。写っている枚数は${o.count_check.read}枚で合っていますか？`,
+        options: [`${o.count_check.read}枚で合っています`, "足りないレシートがあります"],
+      };
+    }
+    if (p.journal?.reasons?.length === 1 && p.journal.reasons[0] === "count") return null;
+  }
+  const entLine = p.journal?.lines.find((l) => isEntertainmentAccount(l.accountName) && l.entertainmentKind === "dining" && !l.attendees && !(amount != null && amount <= p.perPersonLimit));
   if (entLine) {
     return {
       reason: "entertainment",
@@ -217,7 +236,23 @@ export function reviewQuestionFor(p: {
       options: ["差し引いて直してください"],
     };
   }
-  if (o.legibility === "partly_unclear" || (o.confidence != null && o.confidence < 0.6)) {
+  if (!o.date && p.journal?.reasons?.includes("missing")) {
+    return {
+      reason: "unclear",
+      title: "日付の確認",
+      question: `${who}（${summary || "内容不明"}）の日付が読み取れませんでした。いつの支払いですか？（例:「10月3日」）`,
+      options: [],
+    };
+  }
+  if (o.handwritten) {
+    return {
+      reason: "unclear",
+      title: "手書きの確認",
+      question: `${who}は手書きの書類です。読み取った内容は「${summary || "不明"}」です。合っていますか？`,
+      options: ["合っています", "違います"],
+    };
+  }
+  if (o.legibility === "partly_unclear" || (o.confidence != null && o.confidence < OCR_REVIEW_CONFIDENCE)) {
     const fields = o.unclear_fields?.length ? `（${o.unclear_fields.join("・")}）` : "";
     return {
       reason: "unclear",

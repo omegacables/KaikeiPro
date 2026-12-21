@@ -13,6 +13,8 @@ import {
   amountsInRow,
   formatPastEntry,
   readAiLines,
+  fixConsumptionTax,
+  splitConsumptionTax,
   checkStatementVoucher,
   type PastEntry,
 } from "@/lib/bank-reference";
@@ -73,8 +75,12 @@ export async function analyzeBankCsv(
   clientId: string,
   headerRow: string[],
   dataRows: string[][],
-  /** kind: "card" はクレジットカードの利用明細（相手は預金ではなく未払金） */
-  options: { kind?: "bank" | "card" } = {}
+  /**
+   * kind: "card" はクレジットカードの利用明細（相手は預金ではなく未払金）
+   * notDuplicateOf: この仕訳は「もう入力済み」とみなさない。行番号ごとの仕訳の id
+   *   （同じ日・同じ金額でも、明細の時刻か残高から別の取引だと分かっているもの）
+   */
+  options: { kind?: "bank" | "card"; notDuplicateOf?: Map<number, Set<string>> } = {}
 ): Promise<BankCsvAnalysis> {
   if (dataRows.length === 0) {
     return { suggestions: [], warnings: ["データ行がありません"] };
@@ -135,6 +141,7 @@ export async function analyzeBankCsv(
   const start = range.from;
   const from = new Date(Date.parse(`${start}T00:00:00Z`) - REFERENCE_DAYS * 86_400_000).toISOString().slice(0, 10);
   type PastRow = {
+    id: string;
     entry_date: string;
     description: string | null;
     journal_entry_lines: {
@@ -149,14 +156,15 @@ export async function analyzeBankCsv(
   const pastRows = await fetchAllRows<PastRow>((f, t) =>
     supabase
       .from("journal_entries")
-      .select("entry_date, description, journal_entry_lines ( debit_amount, credit_amount, tax_category, sort_order, accounts:account_id ( code, name ), sub_accounts:sub_account_id ( name ) )")
+      .select("id, entry_date, description, journal_entry_lines ( debit_amount, credit_amount, tax_category, sort_order, accounts:account_id ( code, name ), sub_accounts:sub_account_id ( name ) )")
       .eq("client_id", clientId)
       .gte("entry_date", from)
       .lte("entry_date", range.to)
       .order("entry_date", { ascending: false })
       .range(f, t) as unknown as PromiseLike<{ data: PastRow[] | null; error: { message: string } | null }>
   );
-  const booked: PastEntry[] = pastRows.map((e) => ({
+  const booked: (PastEntry & { id: string })[] = pastRows.map((e) => ({
+    id: e.id,
     date: e.entry_date,
     description: e.description ?? "",
     lines: [...(e.journal_entry_lines ?? [])]
@@ -173,7 +181,12 @@ export async function analyzeBankCsv(
   const past = booked.filter((e) => e.date < start);
   const inPeriod = booked.filter((e) => e.date >= start);
   // 税抜経理か（仮払消費税・仮受消費税の行を使っているか）。過去の仕訳が無ければ税抜経理とみなす
-  const exclusive = past.length === 0 || past.some((e) => e.lines.some((l) => /仮払消費税|仮受消費税/.test(l.accountName)));
+  // （免税事業者は消費税を分けない）
+  const { data: clientRow } = await supabase.from("clients").select("consumption_tax_status").eq("id", clientId).maybeSingle();
+  const exclusive =
+    clientRow?.consumption_tax_status !== "exempt" && (past.length === 0 || past.some((e) => e.lines.some((l) => /仮払消費税|仮受消費税/.test(l.accountName))));
+  const taxAccountCode = (name: string) => accounts.find((a) => a.name === name)?.code ?? null;
+  const isTaxAccount = (code: string) => /仮払消費税|仮受消費税/.test(byCode.get(code)?.name ?? "");
 
   const references = dataRows
     .map((row, i) => {
@@ -190,7 +203,7 @@ export async function analyzeBankCsv(
       learnedForPrompt
         .map(
           (r) =>
-            `- 「${r.signal}」→ 借方:${r.debit ? `${r.debit.code} ${r.debit.name}` : "?"} / 貸方:${r.credit ? `${r.credit.code} ${r.credit.name}` : "?"}`
+            `- 「${r.signal}」→ 借方:${r.debit ? `${r.debit.code} ${r.debit.name}` : "?"} / 貸方:${r.credit ? `${r.credit.code} ${r.credit.name}` : "?"}${r.taxCategory ? ` / 税区分:${r.taxCategory}` : ""}`
         )
         .join("\n")
     : "";
@@ -221,7 +234,10 @@ ${
 }
 - **過去の似た仕訳がある行は、その科目・分け方・補助科目にそろえる**（金額は明細に合わせる）。毎月の税金・社会保険料の納付、仕入先への支払い、得意先からの入金は、前の月と同じ付け方にする
 - 税金・社会保険料の納付で、給与や報酬から預かったもの（源泉所得税・住民税・社会保険料の本人負担）は「預り金」の科目を減らす。会社負担分は費用（法定福利費など）。預かった科目が2つあれば2行に分ける
-- 掛けで仕入れた相手への支払いは「買掛金」、掛けで売った相手からの入金は「売掛金」を減らし、その相手の補助科目を付ける（仕入高・売上高にしない。二重になる）
+- 掛けで仕入れた相手への支払いは「買掛金」、掛けで売った相手からの入金は「売掛金」を減らし、その相手の補助科目を付ける（仕入高・売上高にしない。二重になる）。
+  ただし「売掛金」「買掛金」を使うのは、その相手が補助科目の一覧か過去の似た仕訳にあるときだけ。どちらにも無い会社からの入金は「売上高」にする（帳簿に無い売掛金を減らすと残高がマイナスになる）
+- ATM での引き出しは 借方 現金、ATM での預け入れは 貸方 現金。自信をもってよい（confidence 0.9）
+- 個人名への振込・個人名からの入金で、用途の手がかり（過去の似た仕訳・学習・摘要の言葉）が無いものは、給料・外注費・役員借入金などのどれか決められないので confidence を 0.5 未満にする
 - 補助科目は上の一覧にある名前だけを subAccount に書く。無ければ null
 ${
   exclusive
@@ -311,7 +327,14 @@ ${TAX_CODES}
     }
 
     let problem: string | null = null;
-    const lines: BankVoucherLine[] = readAiLines(obj.lines).map((l) => {
+    let aiLines = fixConsumptionTax(readAiLines(obj.lines), (l) => isTaxAccount(l.accountCode));
+    if (exclusive) {
+      aiLines = splitConsumptionTax(aiLines, (l) => isTaxAccount(l.accountCode), (side, amount) => {
+        const code = taxAccountCode(side === "debit" ? "仮払消費税" : "仮受消費税");
+        return code ? { accountCode: String(code).trim(), debit: side === "debit" ? amount : 0, credit: side === "credit" ? amount : 0, taxCategory: null, subAccount: null } : null;
+      });
+    }
+    const lines: BankVoucherLine[] = aiLines.map((l) => {
       const acc = byCode.get(l.accountCode);
       if (!acc) problem ??= `科目 "${l.accountCode}" が見つかりません`;
       const sub = acc ? resolveSub(acc.id, l.subAccount) : null;
@@ -330,7 +353,8 @@ ${TAX_CODES}
     problem ??= checkStatementVoucher(lines, amount, direction, isMoneyAccount);
     if (problem) warnings.push(`${label}: ${problem}`);
 
-    const alreadyBooked = findSameMoneyEntry(inPeriod, date, amount, direction, isMoneyAccount);
+    const others = options.notDuplicateOf?.get(rowIdx);
+    const alreadyBooked = findSameMoneyEntry(others ? inPeriod.filter((e) => !others.has(e.id)) : inPeriod, date, amount, direction, isMoneyAccount);
     suggestions.push({ rowIdx, date, description, amount, direction, memo, confidence, lines, problem, alreadyBooked });
   }
 

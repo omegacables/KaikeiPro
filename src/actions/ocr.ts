@@ -6,6 +6,7 @@ import { resolveClientIdForRecord } from "@/lib/authz";
 import { downloadReceiptImage } from "./receipt-storage";
 import { resolvePrintedDate } from "@/lib/printed-date";
 import { toJstDate } from "@/lib/fiscal";
+import { measurePhoto, photoProblem } from "@/lib/photo-quality";
 import { generateJournalSuggestion } from "./ai-journal";
 import { DOCUMENT_TYPES, type OcrResult } from "@/types/index";
 
@@ -46,7 +47,12 @@ export async function processReceiptOcr(
    * deferJournal: 読み取りだけ先に済ませ、仕訳はあとで listPendingJournalReceipts の証憑ごとに作る。
    *   1枚の写真に多くのレシートがあると、仕訳まで1回の処理で作るうちに処理時間の上限（本番で約5分）で切れるため
    */
-  opts: { noJournal?: boolean; deferJournal?: boolean } = {}
+  opts: {
+    noJournal?: boolean;
+    deferJournal?: boolean;
+    /** 書類を見分けたときに数えた、写っているレシートの枚数。読み取れた件数と違えば「枚数の確認」を付ける */
+    expectedCount?: number | null;
+  } = {}
 ): Promise<OcrResult> {
   console.log(`[ocr] processReceiptOcr開始: ${receiptId}`);
   // 所有権チェック（IDOR対策）: 呼び出し者がこの領収書にアクセスできることを確認。
@@ -128,7 +134,7 @@ export async function processReceiptOcr(
       {
         text: `${isPdf ? "このPDF" : "この画像"}に含まれる領収書・書類を全て読み取り、以下のJSON形式で返してください。値が不明な場合はnullにしてください。JSONのみ返し、説明文は不要です。
 
-{"receipts":[{"box":[上,左,下,右],"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02、R8.3.2）","vendor_name":"店名・発行者","amount_total":合計金額数値,"amount_tax_excluded":税抜金額数値,"tax_amount":税額数値,"tax_rate":税率小数,"currency":"JPY等","items":["品目"],"invoice_number":"適格請求書発行事業者の登録番号 T+13桁のみ。無ければnull","document_number":"請求書番号・領収書No等の一般書類番号（登録番号以外）。無ければnull","document_type":"qualified_invoice|category_invoice|receipt|statement|delivery_note|purchase_order|goods_receipt|estimate|contract|other","payment_method":"cash|card|e_money|bank_transfer|null","direction":"issued|received","guest_count":人数数値またはnull,"withholding_tax":源泉徴収税額数値またはnull,"payment_due_date":"YYYY-MM-DD またはnull","sales_report":true|false,"sales_breakdown":{"cash":数値,"card":数値,"e_money":数値,"other":数値,"rate10":数値,"rate8":数値}またはnull,"legibility":"clear|partly_unclear|unreadable","unclear_fields":["読み取りにくかった項目"],"confidence":0.0-1.0}]}
+{"receipts":[{"box":[上,左,下,右],"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02、R8.3.2）","vendor_name":"店名・発行者","amount_total":合計金額数値,"amount_tax_excluded":税抜金額数値,"tax_amount":税額数値,"tax_rate":税率小数,"currency":"JPY等","items":["品目"],"invoice_number":"適格請求書発行事業者の登録番号 T+13桁のみ。無ければnull","document_number":"請求書番号・領収書No等の一般書類番号（登録番号以外）。無ければnull","document_type":"qualified_invoice|category_invoice|receipt|statement|delivery_note|purchase_order|goods_receipt|estimate|contract|other","payment_method":"cash|card|e_money|bank_transfer|null","direction":"issued|received","guest_count":人数数値またはnull,"withholding_tax":源泉徴収税額数値またはnull,"payment_due_date":"YYYY-MM-DD またはnull","sales_report":true|false,"sales_breakdown":{"cash":数値,"card":数値,"e_money":数値,"other":数値,"rate10":数値,"rate8":数値}またはnull,"legibility":"clear|partly_unclear|unreadable","handwritten":true|false,"unclear_fields":["読み取りにくかった項目"],"confidence":0.0-1.0}]}
 
 document_typeの判定基準:
 - qualified_invoice: T+13桁の登録番号がある請求書
@@ -161,7 +167,11 @@ payment_method: cash=現金/釣銭あり、card=クレジット/デビット、e
 - payment_due_date: 請求書に「お支払期限」「お振込期限」「支払期日」などの記載があればその日付。無ければ null（推測しない）
 - sales_report: レジ締め・Zレポート・売上日報・精算レポートなど、自社の売上を集計した書類なら true（このとき direction は issued）。それ以外は false
 - sales_breakdown: sales_report が true のとき、税込の売上を入金の方法ごと（cash=現金、card=クレジット、e_money=電子マネー・QR、other=売掛・その他）と、税率ごと（rate10=10%、rate8=軽減8%）に。読めない欄は 0。sales_report が false なら null
-- legibility: 文字がはっきり読めるなら clear、一部がぼやけ・かすれ・影・写りきっていない箇所があるなら partly_unclear、日付や金額が読めないなら unreadable
+- legibility: 写り具合の判定。推測で読めたかどうかではなく、文字の輪郭がくっきり見えているかで決める
+  - clear: 日付・店名・合計の文字の輪郭がくっきりしている（紙のしわや軽い影があっても、文字がくっきりしていれば clear）
+  - partly_unclear: 写真全体のピントが合っていない・手ぶれで文字の輪郭がにじんでいる、または日付・店名・合計のどれかがくすみ・かすれ・色あせ・影・折れ・写りきっていないなどで見えにくい。前後から推測して読めた場合も partly_unclear
+  - unreadable: 日付や金額が読めない
+- handwritten: 日付・金額・宛名・品目のどれかが手書きなら true（印刷・レジ印字だけなら false。はんこ・署名だけの手書きは false）
 - unclear_fields: 読み取りに自信がない項目の名前（例: "金額", "日付", "店名", "登録番号"）。無ければ []
 
 複数のレシートが写っている場合はreceipts配列を複数要素にしてください（写真の左上から右下へ、読む順に並べる）。
@@ -290,6 +300,7 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         legibility: ["clear", "partly_unclear", "unreadable"].includes(parsed.legibility as string)
           ? (parsed.legibility as OcrResult["legibility"])
           : undefined,
+        handwritten: parsed.handwritten === true ? true : undefined,
         unclear_fields: Array.isArray(parsed.unclear_fields)
           ? (parsed.unclear_fields as unknown[]).filter((x): x is string => typeof x === "string").slice(0, 10)
           : undefined,
@@ -313,6 +324,18 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
       const { ocrResult, detectedPayment, documentType } = await buildOcrFromParsed(parsed);
       ocrResult.photo_index = i + 1;
       ocrResult.photo_count = receiptsArray.length;
+      // ぼやけ・色あせは、画像そのものからも確かめる（AIは推測で読めると「はっきり読める」と答えるため）
+      if (!isPdf && ocrResult.legibility !== "unreadable") {
+        const problem = photoProblem(await measurePhoto(imageData, receiptsArray.length > 1 ? ocrResult.box : undefined));
+        if (problem) {
+          ocrResult.legibility = "partly_unclear";
+          if (!ocrResult.unclear_fields?.length) ocrResult.unclear_fields = [`写真の${problem}`];
+        }
+      }
+      // 見分けのときに数えた枚数と違えば、読み落とし・1枚を2件に数えた可能性がある。人に枚数を確かめてもらう
+      if (opts.expectedCount && opts.expectedCount !== receiptsArray.length) {
+        ocrResult.count_check = { seen: opts.expectedCount, read: receiptsArray.length };
+      }
 
       let currentId: string;
       const reuse = i > 0 ? existingSiblings[i - 1] : undefined;

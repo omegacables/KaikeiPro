@@ -13,7 +13,7 @@
  */
 
 import { normalizeName } from "@/lib/counterparty-match";
-import { sanitizeTaxCategory } from "@/lib/tax-category";
+import { sanitizeTaxCategory, taxCategoryInfo } from "@/lib/tax-category";
 
 /** 過去の仕訳の1行 */
 export type PastLine = {
@@ -167,6 +167,54 @@ export type VoucherLine = {
   /** 補助科目の名前（AIが書いたもの）。登録のときにその科目の補助科目に結び付ける */
   subAccount: string | null;
 };
+
+/**
+ * 税抜経理の消費税を計算し直す（AIは割り算の端数をまちがえて、1円ずれることがある）。
+ * 税区分の付いた行が1つと、仮払消費税・仮受消費税の行が1つだけの、いちばん多い形のときだけ直す。
+ * 消費税 = 税込の額 × 税率 ÷（1 + 税率）の1円未満切り捨て。税込の合計は変えない。
+ */
+export function fixConsumptionTax<T extends { debit: number; credit: number; taxCategory: string | null }>(lines: T[], isTaxLine: (l: T) => boolean): T[] {
+  const taxLines = lines.filter(isTaxLine);
+  const bases = lines.filter((l) => !isTaxLine(l) && l.taxCategory);
+  if (taxLines.length !== 1 || bases.length !== 1) return lines;
+  const [tax] = taxLines;
+  const [base] = bases;
+  const info = taxCategoryInfo(base.taxCategory);
+  const side = base.debit > 0 ? "debit" : "credit";
+  // 経過措置（控除できるのが一部）や、向きの違う行は触らない
+  if (!info || info.rate <= 0 || info.transitionRate || tax[side] <= 0) return lines;
+  const gross = base[side] + tax[side];
+  const pct = Math.round(info.rate * 100);
+  const right = Math.floor((gross * pct) / (100 + pct));
+  // 直すのは端数の違いだけ。大きく違うのは、消費税が別の計算になっている取引かもしれない
+  if (right === tax[side] || Math.abs(right - tax[side]) > 2) return lines;
+  return lines.map((l) => (l === tax ? { ...l, [side]: right } : l === base ? { ...l, [side]: gross - right } : l));
+}
+
+/**
+ * 税抜経理の会社なのに、AIが消費税の行を分けなかったとき（税込の額の1行にしたとき）に分ける。
+ * 同じ入金でも回によって分けたり分けなかったりすると、売上の額が税込と税抜でまざるため。
+ * 分けるのは、税率のある税区分の行が1つだけのとき。経過措置（控除できるのが一部）は触らない。
+ */
+export function splitConsumptionTax<T extends { debit: number; credit: number; taxCategory: string | null }>(
+  lines: T[],
+  isTaxLine: (l: T) => boolean,
+  taxLine: (side: "debit" | "credit", amount: number) => T | null
+): T[] {
+  const bases = lines.filter((l) => !isTaxLine(l) && l.taxCategory);
+  if (lines.some(isTaxLine) || bases.length !== 1) return lines;
+  const [base] = bases;
+  const info = taxCategoryInfo(base.taxCategory);
+  if (!info || info.rate <= 0 || info.transitionRate || info.badDebt || info.importTax) return lines;
+  const side = base.debit > 0 ? "debit" : "credit";
+  // 売上の返品（借方の売上）などは、どちらの消費税の科目を使うか決められないので触らない
+  if ((info.side === "sales") !== (side === "credit")) return lines;
+  const pct = Math.round(info.rate * 100);
+  const tax = Math.floor((base[side] * pct) / (100 + pct));
+  const added = tax > 0 ? taxLine(side, tax) : null;
+  if (!added) return lines;
+  return lines.flatMap((l) => (l === base ? [{ ...l, [side]: base[side] - tax }, added] : [l]));
+}
 
 /** AIが返した仕訳の行を読む。科目コードが無い・金額が正でない行は捨てる */
 export function readAiLines(raw: unknown): VoucherLine[] {

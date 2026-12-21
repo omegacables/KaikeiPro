@@ -37,11 +37,13 @@ export interface ReviewInput {
   needsReview: boolean;
   documentType?: string;
   possibleDuplicate?: boolean;
+  /** 仕訳が確認済（自動で処理したか、人が確かめた）。もう確かめなくてよい */
+  confirmed?: boolean;
 }
 
 export function getReviewReasons(r: ReviewInput, showInvoiceCheck: boolean): ReviewReason[] {
   // 明細書は別フロー（行ごとに仕訳化）のためレビュー判定の対象外
-  if (r.documentType === "statement") return [];
+  if (r.documentType === "statement" || r.confirmed) return [];
   const reasons: ReviewReason[] = [];
   if (showInvoiceCheck && checkInvoiceNumber(r.invoiceNumber) === "invalid") reasons.push("invoice");
   if (typeof r.ocrConfidence === "number" && r.ocrConfidence < OCR_CONFIDENCE_THRESHOLD) reasons.push("low_confidence");

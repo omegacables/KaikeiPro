@@ -5,6 +5,7 @@ import { fetchAllRows } from "@/lib/fetch-all";
 import { assertRecordsAccess } from "@/lib/authz";
 import type { Database } from "@/types/database";
 import { getReviewReasons } from "@/lib/receipt-review";
+import { summarizeStatement, type StatementSummary, type SummaryLine } from "@/lib/statement-lines";
 
 type ReceiptRow = Database["public"]["Tables"]["receipts"]["Row"];
 type ReceiptInsert = Database["public"]["Tables"]["receipts"]["Insert"];
@@ -14,6 +15,10 @@ export type ReceiptWithReview = ReceiptRow & {
   needs_review: boolean;
   /** この証憑から作った仕訳（複数あれば日付の早いもの）。一覧で選んだとき仕訳帳で開く */
   journal_ref: { id: string; date: string } | null;
+  /** 仕訳が確認済（自動で処理したか、人が確かめた）。読み取りの自信が低くても、もう確かめなくてよい */
+  confirmed: boolean;
+  /** 明細書のとき: 期間・入金と出金の合計・行の処理の進み具合 */
+  statement: StatementSummary | null;
 };
 
 export async function getReceipts(clientId: string): Promise<ReceiptWithReview[]> {
@@ -36,11 +41,11 @@ export async function getReceipts(clientId: string): Promise<ReceiptWithReview[]
   );
 
   // 証憑に紐づく仕訳（要確認の判定と、一覧から仕訳帳へ移るために使う）
-  type EntryRef = { id: string; receipt_id: string | null; entry_date: string; needs_review: boolean };
+  type EntryRef = { id: string; receipt_id: string | null; entry_date: string; needs_review: boolean; status: string };
   const entries = await fetchAllRows<EntryRef>((from, to) =>
     supabase
       .from("journal_entries")
-      .select("id, receipt_id, entry_date, needs_review")
+      .select("id, receipt_id, entry_date, needs_review, status")
       .eq("client_id", clientId)
       .not("receipt_id", "is", null)
       .order("entry_date")
@@ -51,18 +56,43 @@ export async function getReceipts(clientId: string): Promise<ReceiptWithReview[]
   );
 
   const reviewReceiptIds = new Set<string>();
+  const confirmedIds = new Set<string>();
   const firstEntry = new Map<string, { id: string; date: string }>();
   for (const e of entries) {
     if (!e.receipt_id) continue;
+    if (!e.needs_review && e.status !== "draft") confirmedIds.add(e.receipt_id);
     if (e.needs_review) reviewReceiptIds.add(e.receipt_id);
     if (!firstEntry.has(e.receipt_id)) firstEntry.set(e.receipt_id, { id: e.id, date: e.entry_date });
   }
 
-  return receipts.map((r) => ({
-    ...r,
-    needs_review: reviewReceiptIds.has(r.id),
-    journal_ref: firstEntry.get(r.id) ?? null,
-  })) as ReceiptWithReview[];
+  // 明細書のまとめ（一覧に「不明・￥0」ではなく、期間と入金・出金の合計を出す）
+  const summaries = new Map<string, SummaryLine[]>();
+  if (receipts.some((r) => (r as { document_type?: string | null }).document_type === "statement")) {
+    type LineRow = { receipt_id: string; line_date: string | null; amount: number; status: SummaryLine["status"]; journal_entries: { needs_review: boolean } | null };
+    const lines = await fetchAllRows<LineRow>((from, to) =>
+      supabase
+        .from("statement_lines")
+        .select("receipt_id, line_date, amount, status, journal_entries:journal_entry_id ( needs_review )")
+        .eq("client_id", clientId)
+        .order("id")
+        .range(from, to) as unknown as PromiseLike<{ data: LineRow[] | null; error: { message: string } | null }>
+    );
+    for (const l of lines) {
+      const row = { line_date: l.line_date, amount: Number(l.amount) || 0, status: l.status, needs_review: l.journal_entries?.needs_review ?? false };
+      summaries.set(l.receipt_id, [...(summaries.get(l.receipt_id) ?? []), row]);
+    }
+  }
+
+  return receipts.map((r) => {
+    const lines = summaries.get(r.id);
+    return {
+      ...r,
+      needs_review: reviewReceiptIds.has(r.id),
+      journal_ref: firstEntry.get(r.id) ?? null,
+      confirmed: confirmedIds.has(r.id) && !reviewReceiptIds.has(r.id),
+      statement: lines ? summarizeStatement(lines) : null,
+    };
+  }) as ReceiptWithReview[];
 }
 
 // ダッシュボード用：顧問先ごとに「要確認」の証憑件数を集計する。
@@ -199,6 +229,28 @@ export async function deleteReceipts(ids: string[]): Promise<void> {
     .in("receipt_id", ids);
 
   const journalIds = (journals ?? []).map((j) => j.id);
+
+  // 明細書（通帳・カード明細）は、行ごとに仕訳とつながっている。AIが自動で作った仕訳は明細書と一緒に消す
+  // （人が確かめて登録した仕訳は残す。締めた仕訳にも触らない）
+  const { data: stmtLines } = await admin.from("statement_lines").select("id, journal_entry_id").in("receipt_id", ids);
+  const stmtEntryIds = (stmtLines ?? []).map((l) => l.journal_entry_id).filter((x): x is string => !!x);
+  if (stmtEntryIds.length > 0) {
+    const { data: auto } = await admin
+      .from("journal_entries")
+      .select("id")
+      .in("id", stmtEntryIds)
+      .neq("status", "locked")
+      .eq("metadata->>auto_registered", "true");
+    journalIds.push(...(auto ?? []).map((e) => e.id as string));
+  }
+  // この明細書と同じ取引として除外していた、ほかの明細書の行を未仕訳に戻す（戻さないと、その取引がどこにも残らない）
+  if ((stmtLines ?? []).length > 0) {
+    await admin
+      .from("statement_lines")
+      .update({ status: "pending" })
+      .in("raw_data->>duplicate_of", (stmtLines ?? []).map((l) => l.id as string))
+      .eq("status", "ignored");
+  }
 
   // 仕訳明細 → 仕訳を削除
   if (journalIds.length > 0) {

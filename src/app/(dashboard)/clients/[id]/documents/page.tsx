@@ -135,9 +135,6 @@ export default function DocumentsPage() {
           onTable={(kind, file, table) => {
             pushInboxHandoff(id, { type: "table", kind, fileName: file.name, table });
           }}
-          onStatement={(file, result) => {
-            pushInboxHandoff(id, { type: "statement", fileName: file.name, result });
-          }}
           onProcessed={() => setRefreshKey((k) => k + 1)}
         />
       </div>

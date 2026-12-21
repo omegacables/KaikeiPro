@@ -7,7 +7,7 @@
  *        領収書・請求書・売上日報 → readInboxReceipt（読み取り）→ journalizeInboxReceipts（仕訳。数件ずつ）
  *                                    → finishInboxReceipt（迷った点を要確認ボックスへ）
  *          ※ 1回の処理にまとめると、1枚の写真に多くのレシートがあるとき処理時間の上限（本番で約5分）で切れる
- *        通帳・カード明細のPDF    → processInboxStatement（行を読み取り → 銀行CSVと同じ仕訳の候補の表へ）
+ *        通帳・カード明細の写真・PDF → readInboxStatement（行を読み取り）→ autoProcessStatement（自動で仕訳。迷った行だけ要確認ボックスへ）
  *   2. 表（CSV・Excel）は画面で読み、見出しで見分けられなければ classifyInboxTable でAIに聞く
  *   3. 要確認ボックス（ai_inbox_items）: AIの質問に利用者がチャットで答えると、AIが仕訳を直す（answerInboxItem）
  *
@@ -23,13 +23,15 @@ import { normalizePaymentMethod, storeReceiptFile, supabaseReceiptIO } from "@/l
 import { analyzeJournalCsv, type JournalCsvAnalysis } from "./journal-csv-ai";
 import { processReceiptOcr, updateOcrResult, listPendingJournalReceipts } from "./ocr";
 import { generateJournalSuggestion } from "./ai-journal";
-import { extractStatementTransactions } from "./statement-lines";
-import { analyzeBankCsv, type BankCsvSuggestion, type BankCsvAnalysis } from "./bank-csv-ai";
+import { extractStatementTransactions, processStatementLines, listAutoTargets, type StatementAutoResult, type AutoTargets } from "./statement-lines";
+import { analyzeBankCsv, type BankCsvAnalysis } from "./bank-csv-ai";
+import { recordLearnedRule } from "./learned-rules";
 import { updateJournalEntryWithLines, deleteJournalEntries } from "./journals";
 import { loadEntertainmentContext } from "@/lib/entertainment-db";
 import { isEntertainmentKind, perPersonLimit } from "@/lib/entertainment";
 import { chunk, classifyTable, reviewQuestionFor, statementLinesToTable, INBOX_JOURNAL_BATCH, type InboxReason, type TableKind } from "@/lib/inbox";
 import { TAX_CATEGORY_LIST, sanitizeTaxCategory, alignTransitionTaxCategory } from "@/lib/tax-category";
+import { splitConsumptionTax } from "@/lib/bank-reference";
 import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
 import type { OcrResult } from "@/types/index";
 import type { Json } from "@/types/database";
@@ -45,6 +47,8 @@ export type DocumentTriage = {
   legibility: "clear" | "partly_unclear" | "unreadable";
   /** 利用者に見せる一言（例: 「通帳のPDF（3ページ）」） */
   label: string;
+  /** 写っている領収書・請求書の枚数（receipt のとき。数えられなければ null） */
+  count: number | null;
 };
 
 /**
@@ -63,7 +67,7 @@ async function triageInboxDocumentImpl(receiptId: string): Promise<DocumentTriag
       { inlineData: { mimeType: mimeType as "image/jpeg" | "image/png" | "application/pdf", data: Buffer.from(bytes).toString("base64") } },
       {
         text: `この${mimeType === "application/pdf" ? "PDF" : "画像"}が何の書類かを見分け、JSONだけを返してください。
-{"kind":"receipt|statement|payroll|other","subtype":"bank|card|null","legibility":"clear|partly_unclear|unreadable","label":"利用者に見せる短い説明（例: レシート2枚、通帳の入出金明細、カード利用明細、給与明細、見積書）"}
+{"kind":"receipt|statement|payroll|other","subtype":"bank|card|null","legibility":"clear|partly_unclear|unreadable","receipt_count":領収書・レシート・請求書の枚数（receipt のとき。1枚ずつ左上から順に数える。違うお店・違う日付の紙は別の1枚。PDFで1通が何ページかに続くときは1枚）またはnull,"label":"利用者に見せる短い説明（例: レシート2枚、通帳の入出金明細、カード利用明細、給与明細、見積書）"}
 - receipt: 領収書・レシート・請求書・納品書・売上日報（レジ締め）など、1件ずつの取引の書類（1枚に複数のレシートが写っていても receipt）
 - statement: 銀行の通帳・入出金明細、クレジットカードの利用明細など、たくさんの取引が行で並んだもの（subtype で bank か card）
 - payroll: 給与明細・給与台帳・賃金台帳
@@ -88,7 +92,9 @@ ${INJECTION_GUARD}`,
       .eq("id", receiptId)
       .eq("client_id", clientId);
   }
-  return { kind, subtype, legibility, label };
+  const n = Number(parsed.receipt_count);
+  const count = kind === "receipt" && Number.isInteger(n) && n >= 1 && n <= 200 ? n : null;
+  return { kind, subtype, legibility, label, count };
 }
 
 // ---------------------------------------------------------------------------
@@ -113,6 +119,7 @@ type EntryWithLines = {
   receipt_id: string | null;
   needs_review: boolean;
   description: string | null;
+  metadata: { review_reasons?: string[] } | null;
   journal_entry_lines: {
     debit_amount: number;
     credit_amount: number;
@@ -132,11 +139,11 @@ export type InboxReceiptRead = {
 /**
  * 手順1: 証憑を読み取る（仕訳はまだ作らない）。1枚の写真に複数のレシートがあれば、証憑を分けて保存する。
  */
-async function readInboxReceiptImpl(receiptId: string, memo?: string | null): Promise<InboxReceiptRead> {
+async function readInboxReceiptImpl(receiptId: string, memo?: string | null, expectedCount?: number | null): Promise<InboxReceiptRead> {
   await resolveClientIdForRecord("receipts", receiptId);
   let ocrError: string | null = null;
   try {
-    await processReceiptOcr(receiptId, memo, { deferJournal: true });
+    await processReceiptOcr(receiptId, memo, { deferJournal: true, expectedCount });
   } catch (e) {
     ocrError = e instanceof Error ? e.message : "読み取りに失敗しました";
   }
@@ -177,7 +184,7 @@ async function finishInboxReceiptImpl(receiptId: string, fileName: string, ocrFa
   const ids = receipts.map((r) => r.id);
   const { data: entries } = await admin
     .from("journal_entries")
-    .select("id, receipt_id, needs_review, description, journal_entry_lines ( debit_amount, credit_amount, entertainment_kind, attendees, accounts:account_id ( name ) )")
+    .select("id, receipt_id, needs_review, description, metadata, journal_entry_lines ( debit_amount, credit_amount, entertainment_kind, attendees, accounts:account_id ( name ) )")
     .in("receipt_id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
   const entryByReceipt = new Map(((entries ?? []) as unknown as EntryWithLines[]).map((e) => [e.receipt_id as string, e]));
   // AIが残した質問（仕訳の提案に入っている）
@@ -210,7 +217,7 @@ async function finishInboxReceiptImpl(receiptId: string, fileName: string, ocrFa
     const q = reviewQuestionFor({
       fileName,
       ocr: ocrFailed && !ocr ? null : ocr,
-      journal: e ? { needsReview: e.needs_review, description: e.description, question: questionByReceipt.get(r.id) ?? null, lines } : null,
+      journal: e ? { needsReview: e.needs_review, description: e.description, question: questionByReceipt.get(r.id) ?? null, reasons: e.metadata?.review_reasons, lines } : null,
       perPersonLimit: perPersonLimit(ocr?.date ?? today, ent.settings),
       underLimitAccount: ent.settings.underLimitAccount,
     });
@@ -249,40 +256,6 @@ async function finishInboxReceiptImpl(receiptId: string, fileName: string, ocrFa
     });
   }
   return out;
-}
-
-// ---------------------------------------------------------------------------
-// 3. 通帳・カード明細のPDF
-// ---------------------------------------------------------------------------
-
-export type StatementSuggestion = BankCsvSuggestion & { statementLineId: string };
-
-/**
- * 明細書のPDF・写真から取引の行を読み、銀行CSVと同じ形の仕訳の候補にする（画面の「銀行明細」の表で確かめて登録）。
- */
-async function processInboxStatementImpl(
-  receiptId: string,
-  subtype: "bank" | "card"
-): Promise<{ suggestions: StatementSuggestion[]; warnings: string[]; lineCount: number }> {
-  const clientId = await resolveClientIdForRecord("receipts", receiptId);
-  const lines = (await extractStatementTransactions(receiptId)).filter((l) => l.status === "pending");
-  const suggestions: StatementSuggestion[] = [];
-  const warnings: string[] = [];
-  let offset = 0;
-  for (const part of chunk(lines, 50)) {
-    const table = statementLinesToTable(
-      part.map((l) => ({ date: l.line_date, description: l.description, counterparty: l.counterparty, amount: l.amount, direction: l.direction, balanceAfter: l.balance_after }))
-    );
-    const res = await analyzeBankCsv(clientId, table.header, table.rows, { kind: subtype });
-    for (const s of res.suggestions) {
-      const line = part[s.rowIdx];
-      if (!line) continue;
-      suggestions.push({ ...s, rowIdx: s.rowIdx + offset, statementLineId: line.id });
-    }
-    warnings.push(...res.warnings.map((w) => w.replace(/^行(\d+)/, (_, n) => `行${Number(n) + offset}`)));
-    offset += part.length;
-  }
-  return { suggestions, warnings, lineCount: lines.length };
 }
 
 // ---------------------------------------------------------------------------
@@ -430,7 +403,7 @@ async function loadJournal(entryId: string): Promise<InboxItemDetail["journal"]>
 
 async function setInboxItemStatusImpl(itemId: string, status: "open" | "resolved" | "dismissed"): Promise<void> {
   const db = await createServerSupabaseClient();
-  const { data: item } = await db.from("ai_inbox_items").select("id, journal_entry_id").eq("id", itemId).maybeSingle();
+  const { data: item } = await db.from("ai_inbox_items").select("id, receipt_id, journal_entry_id").eq("id", itemId).maybeSingle();
   if (!item) throw new Error("要確認の項目が見つかりません");
   const { error } = await db
     .from("ai_inbox_items")
@@ -438,9 +411,44 @@ async function setInboxItemStatusImpl(itemId: string, status: "open" | "resolved
     .eq("id", itemId);
   if (error) throw new Error(error.message);
   // 「このままでよい」は、仕訳を確かめたことにする
-  if (status !== "open" && item.journal_entry_id) {
-    await db.from("journal_entries").update({ needs_review: false }).eq("id", item.journal_entry_id as string);
+  if (status !== "open") {
+    if (item.journal_entry_id) await confirmJournal(db, item.journal_entry_id as string);
+    if (item.receipt_id) await clearCountCheck(item.receipt_id as string);
   }
+}
+
+/** 利用者が確かめた仕訳を、確認済にする（要確認を外し、試算表に入れる） */
+async function confirmJournal(db: Db, entryId: string): Promise<void> {
+  await db.from("journal_entries").update({ needs_review: false }).eq("id", entryId);
+  await db.from("journal_entries").update({ status: "confirmed" }).eq("id", entryId).eq("status", "draft");
+}
+
+/**
+ * 「写真の枚数の確認」に答えてもらったら、同じ写真から読んだほかの証憑の印も外す。
+ * 枚数だけが理由で要確認になっていた仕訳は確認済にする（ほかの理由があるものは、それぞれの質問で確かめる）
+ */
+async function clearCountCheck(receiptId: string): Promise<void> {
+  const clientId = await resolveClientIdForRecord("receipts", receiptId);
+  const admin = createAdminSupabaseClient();
+  const { data: base } = await admin.from("receipts").select("image_path, ocr_result").eq("id", receiptId).single();
+  if (!(base?.ocr_result as OcrResult | null)?.count_check) return;
+  const { data: rows } = await admin.from("receipts").select("id, ocr_result").eq("client_id", clientId).eq("image_path", base?.image_path as string);
+  for (const r of rows ?? []) {
+    const { count_check: _drop, ...rest } = (r.ocr_result ?? { confidence: 0 }) as unknown as OcrResult;
+    void _drop;
+    await admin.from("receipts").update({ ocr_result: rest as unknown as Json }).eq("id", r.id);
+  }
+  const { data: entries } = await admin
+    .from("journal_entries")
+    .select("id, metadata")
+    .eq("client_id", clientId)
+    .eq("needs_review", true)
+    .in("receipt_id", (rows ?? []).map((r) => r.id as string));
+  const only = (entries ?? []).filter((e) => {
+    const reasons = (e.metadata as { review_reasons?: string[] } | null)?.review_reasons;
+    return reasons?.length === 1 && reasons[0] === "count";
+  });
+  if (only.length) await admin.from("journal_entries").update({ needs_review: false, status: "confirmed" }).in("id", only.map((e) => e.id as string));
 }
 
 /** 重複していた証憑と、その証憑から作った仕訳を消す（利用者がボタンで選んだときだけ） */
@@ -523,7 +531,8 @@ type Db = Awaited<ReturnType<typeof createServerSupabaseClient>>;
 
 /** 利用者が教えてくれた日付・支払先・金額・支払方法で、証憑の読み取り結果を直す */
 async function applyOcrFix(db: Db, receiptId: string, f: NonNullable<AiAnswer["ocr_fix"]>): Promise<Partial<OcrResult>> {
-  const fix: Partial<OcrResult> = { legibility: "clear" };
+  // 人が教えてくれた内容なので、読みにくい・手書きの印は外す
+  const fix: Partial<OcrResult> = { legibility: "clear", handwritten: undefined, confidence: 1 };
   if (isIsoDate(f.date)) fix.date = f.date;
   if (f.vendor_name) fix.vendor_name = String(f.vendor_name).slice(0, 100);
   const amt = Number(f.amount_total);
@@ -543,6 +552,42 @@ async function currentJournalLines(db: Db, entryId: string) {
     .order("sort_order");
   if (error) throw new Error(error.message);
   return (data ?? []).map((l) => ({ ...l, debit_amount: Number(l.debit_amount), credit_amount: Number(l.credit_amount) }));
+}
+
+type DraftLine = Awaited<ReturnType<typeof currentJournalLines>>[number];
+
+/** 税抜経理の会社か（仮払消費税・仮受消費税の行を使っているか。仕訳がまだ無い会社は税抜経理とみなす） */
+async function usesTaxAccounts(clientId: string): Promise<boolean> {
+  const admin = createAdminSupabaseClient();
+  const taxed = async (name?: string) => {
+    let q = admin.from("journal_entry_lines").select("id, journal_entries!inner(client_id), accounts!inner(name)").eq("journal_entries.client_id", clientId);
+    if (name) q = q.in("accounts.name", ["仮払消費税", "仮受消費税"]);
+    else q = q.or("tax_category.like.*_10*,tax_category.like.*_08*");
+    const { data } = await q.limit(1);
+    return (data ?? []).length > 0;
+  };
+  return (await taxed("tax")) || !(await taxed());
+}
+
+/** 税率のある税区分の行が1つだけの仕訳を、税抜の額と消費税の行に分ける */
+function splitTax(lines: DraftLine[], idByName: Map<string, string>): DraftLine[] {
+  const taxIds = new Set([idByName.get("仮払消費税"), idByName.get("仮受消費税")]);
+  const rows = lines.map((l) => ({ l, debit: l.debit_amount, credit: l.credit_amount, taxCategory: l.tax_category ?? null }));
+  const out = splitConsumptionTax(
+    rows,
+    (r) => taxIds.has(r.l.account_id),
+    (side, amount) => {
+      const id = idByName.get(side === "debit" ? "仮払消費税" : "仮受消費税");
+      if (!id) return null;
+      return {
+        l: { ...rows[0].l, account_id: id, sub_account_id: null, department_id: null, tax_category: null, entertainment_kind: null, attendees: null, attendee_note: null },
+        debit: side === "debit" ? amount : 0,
+        credit: side === "credit" ? amount : 0,
+        taxCategory: null,
+      };
+    }
+  );
+  return out.map((r) => ({ ...r.l, debit_amount: r.debit, credit_amount: r.credit }));
 }
 
 /**
@@ -589,7 +634,15 @@ async function answerInboxItemImpl(itemId: string, text: string): Promise<InboxI
   const context =
     item.kind === "consult"
       ? "（証憑の指定なし。経理の相談）"
-      : `## 証憑の読み取り結果
+      : item.kind === "statement"
+        ? `## 通帳・カード明細の1行（金額と日付は明細のとおりで正しい。普通預金・未払金の行はそのまま残し、相手の科目だけを決める）
+${
+  journal
+    ? `日付 ${journal.entryDate} / 摘要 ${journal.description ?? ""}\n` +
+      journal.lines.map((l) => `- ${l.accountName} 借方 ${l.debit} 貸方 ${l.credit} 税区分 ${l.taxCategory ?? "null"}`).join("\n")
+    : "まだ仕訳はありません"
+}`
+        : `## 証憑の読み取り結果
 - ファイル: ${item.fileName ?? receipt?.original_filename ?? "不明"}
 - 書類の種類: ${receipt?.document_type ?? "不明"} / ${receipt?.direction === "issued" ? "自社が発行" : "取引先から受領"}
 - 日付: ${ocr?.date ?? "不明"} / 支払先: ${ocr?.vendor_name ?? "不明"} / 合計（税込）: ${ocr?.amount_jpy ?? ocr?.amount_total ?? "不明"} / 消費税: ${ocr?.tax_amount ?? "不明"}
@@ -656,6 +709,7 @@ ${answer}
 - 1人当たりの額は、費用の行の額 ÷ 人数（円未満は切り上げ）。取引先などとの飲食で基準額以下なら「${ent.settings.underLimitAccount}」（entertainment_kind は dining_under_limit・人数と相手を入れる）、超えるなら接待交際費（dining）。社内の人だけなら除けない
 - 私的な支出だと分かったら、法人は役員貸付金（または仮払金）、個人事業主は事業主貸にする
 - 重複していると利用者が言ったら suggest_delete を true にし、reply で「下の［重複を削除］ボタンで消せます」と伝える（自分では消さない）
+- 写真の枚数の質問に「足りない」と言われたら、reply で「足りないレシートだけを撮って、上の箱に入れてください」と伝え、journal は null、resolved は true
 - 「撮り直します」と言われたら、reply で「新しい写真を上の箱に入れてください」と伝え、resolved は false
 - 利用者が「合っています」など今の内容でよいと答えたら journal は null、resolved は true
 - 経理の相談（証憑の指定なし）には、一般的な考え方と、この会社の決まりに沿った答えを返す。journal・ocr_fix は null。税務の最終判断は税理士に確認するよう添える`;
@@ -682,7 +736,7 @@ ${answer}
       const subByAccount = new Map(
         (oldLines ?? []).filter((o) => o.sub_account_id).map((o) => [o.account_id as string, o.sub_account_id as string])
       );
-      const lines = aiLines
+      const drafted = aiLines
         ? aiLines.map((l) => {
             const accountId = accountIdByName.get(String(l.account_name ?? ""));
             if (!accountId) throw new Error(`「${l.account_name}」という科目が見つかりません`);
@@ -698,21 +752,35 @@ ${answer}
             };
           })
         : await currentJournalLines(db, journalEntryId);
+      // 通帳・カードの行は、消費税を分けるかを会社の経理方式にそろえる（AIに任せると、回によって分けたり分けなかったりする）
+      const lines = item.kind === "statement" && aiLines && client?.consumption_tax_status !== "exempt" && (await usesTaxAccounts(clientId)) ? splitTax(drafted as DraftLine[], accountIdByName) : drafted;
       const date = (isIsoDate(ai.journal?.entry_date) ? (ai.journal?.entry_date as string) : null) ?? fixDate ?? journal?.entryDate;
       // 経過措置の区分の割合を、取引の日に合わせる（日付を直したときも、その日の割合にそろえる）
       for (const l of lines) l.tax_category = alignTransitionTaxCategory(l.tax_category, date) as typeof l.tax_category;
       await updateJournalEntryWithLines(
         journalEntryId,
-        { entry_date: date ?? new Date().toISOString().slice(0, 10), description: ai.journal?.description ?? journal?.description ?? null, needs_review: !resolved },
+        {
+          entry_date: date ?? new Date().toISOString().slice(0, 10),
+          // 明細の行の摘要は、通帳とくらべられるよう書いてあるとおりに残す
+          description: (item.kind === "statement" ? null : ai.journal?.description) ?? journal?.description ?? null,
+          needs_review: !resolved,
+          ...(resolved ? { status: "confirmed" as const } : {}),
+        },
         lines
       );
       if (dateOnly) notes.push(`仕訳の日付を ${date} に直しました。`);
-      if (ai.ocr_fix && item.receiptId) await applyOcrFix(db, item.receiptId, ai.ocr_fix);
+      if (ai.ocr_fix && item.receiptId && item.kind !== "statement") await applyOcrFix(db, item.receiptId, ai.ocr_fix);
+      // 通帳・カードの行の用途を教えてもらったら、次から同じ相手は聞かずに決められるよう覚える
+      if (item.kind === "statement" && resolved) {
+        const debit = lines.find((l) => l.debit_amount > 0);
+        const credit = lines.find((l) => l.credit_amount > 0);
+        if (debit && credit) await recordLearnedRule(clientId, { keyword: journal?.description ?? null, accountId: debit.account_id, counterAccountId: credit.account_id, taxCategory: lines.find((l) => l.tax_category)?.tax_category ?? null });
+      }
     } catch (e) {
       resolved = false;
       notes.push(`（仕訳は直せませんでした: ${e instanceof Error ? e.message : "不明なエラー"}。仕訳一覧から直接直すこともできます）`);
     }
-  } else if (ai.ocr_fix && item.receiptId && !journalEntryId) {
+  } else if (ai.ocr_fix && item.receiptId && !journalEntryId && item.kind !== "statement") {
     // 読み取れなかった証憑: 教えてもらった内容で読み取り結果を直し、仕訳を作る
     try {
       const fix = await applyOcrFix(db, item.receiptId, ai.ocr_fix);
@@ -730,9 +798,9 @@ ${answer}
       resolved = false;
       notes.push(`（仕訳を作れませんでした: ${e instanceof Error ? e.message : "不明なエラー"}）`);
     }
-  } else if (resolved && journalEntryId) {
-    await db.from("journal_entries").update({ needs_review: false }).eq("id", journalEntryId);
   }
+  if (resolved && journalEntryId) await confirmJournal(db, journalEntryId);
+  if (resolved && item.receiptId && item.kind === "receipt") await clearCountCheck(item.receiptId);
 
   if (notes.length) reply = `${reply}\n${notes.join("\n")}`;
   const next = !resolved && typeof ai.next_question === "string" && ai.next_question.trim() ? ai.next_question.trim() : null;
@@ -842,8 +910,8 @@ export async function uploadInboxFile(formData: FormData): Promise<ActionResult<
 export async function triageInboxDocument(receiptId: string): Promise<ActionResult<DocumentTriage>> {
   return toResult("書類の見分け", () => triageInboxDocumentImpl(receiptId));
 }
-export async function readInboxReceipt(receiptId: string, memo?: string | null): Promise<ActionResult<InboxReceiptRead>> {
-  return toResult("読み取り", () => readInboxReceiptImpl(receiptId, memo));
+export async function readInboxReceipt(receiptId: string, memo?: string | null, expectedCount?: number | null): Promise<ActionResult<InboxReceiptRead>> {
+  return toResult("読み取り", () => readInboxReceiptImpl(receiptId, memo, expectedCount));
 }
 /** 前の取込が途中で止まった写真・PDFの、仕訳をまだ作っていない証憑 */
 export async function listInboxPendingJournals(receiptId: string): Promise<ActionResult<string[]>> {
@@ -878,11 +946,17 @@ export async function settleInboxNonTransaction(receiptId: string, keep: boolean
     return null;
   });
 }
-export async function processInboxStatement(
-  receiptId: string,
-  subtype: "bank" | "card"
-): Promise<ActionResult<{ suggestions: StatementSuggestion[]; warnings: string[]; lineCount: number }>> {
-  return toResult("明細の読み取り", () => processInboxStatementImpl(receiptId, subtype));
+/** 通帳・カード明細の写真・PDFから行を読み取る。返すのは行の数 */
+export async function readInboxStatement(receiptId: string): Promise<ActionResult<number>> {
+  return toResult("明細の読み取り", async () => (await extractStatementTransactions(receiptId)).length);
+}
+/** 読み取った行を自動で仕訳にする（1回に50行まで。remaining が残っていれば続けて呼ぶ） */
+export async function autoProcessStatement(receiptId: string): Promise<ActionResult<StatementAutoResult>> {
+  return toResult("明細の仕訳づくり", () => processStatementLines(receiptId));
+}
+/** まとめて自動処理する対象（まだ処理していない明細書・途中で止まっている証憑） */
+export async function listInboxAutoTargets(clientId: string): Promise<ActionResult<AutoTargets>> {
+  return toResult("対象の確認", () => listAutoTargets(clientId));
 }
 export async function classifyInboxTable(clientId: string, header: string[], sample: string[][]): Promise<ActionResult<TableKind>> {
   return toResult("表の見分け", () => classifyInboxTableImpl(clientId, header, sample));

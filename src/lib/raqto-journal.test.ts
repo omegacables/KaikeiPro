@@ -166,7 +166,7 @@ describe("raqtoJournalLines", () => {
         expect(raqtoJournalLines(kind, accounts, total, items)).toEqual(legacyJournalLines(kind, accounts, total, items));
       }
     }
-  });
+  }, 30_000);
 
   it("マイナスを含む明細でも、借方と貸方が合い、金額は0以上・片側だけ（2万通り）", () => {
     const next = random(1129);

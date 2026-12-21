@@ -11,6 +11,8 @@ interface Firm {
 }
 
 interface FirmAssignmentProps {
+  /** 事務所を変えられるか（システム管理者だけ）。変えられない人には、担当の事務所の名前だけを出す */
+  canEdit: boolean;
   clientId: string;
   currentFirmId: string | null;
   currentFirmName: string | null;
@@ -18,6 +20,7 @@ interface FirmAssignmentProps {
 }
 
 export function FirmAssignment({
+  canEdit,
   clientId,
   currentFirmId,
   currentFirmName,
@@ -36,6 +39,16 @@ export function FirmAssignment({
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     });
+  }
+
+  if (!canEdit) {
+    return (
+      <div className="flex items-center gap-2">
+        <Building2 className="size-4 text-muted-foreground" />
+        <span className="text-muted-foreground text-sm">所属事務所:</span>
+        {currentFirmName ? <span className="text-sm font-medium text-foreground">{currentFirmName}</span> : <Badge variant="muted">なし</Badge>}
+      </div>
+    );
   }
 
   return (

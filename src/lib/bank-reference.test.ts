@@ -8,6 +8,7 @@ import {
   readAiLines,
   checkStatementVoucher,
   type PastEntry,
+  fixConsumptionTax, splitConsumptionTax,
 } from "./bank-reference";
 
 const line = (accountCode: string, accountName: string, debit: number, credit: number, extra: Partial<PastEntry["lines"][number]> = {}) => ({
@@ -151,5 +152,48 @@ describe("findSameMoneyEntry（何本かの合計）", () => {
   });
   it("どの組み合わせでも合わなければ入力済みではない", () => {
     expect(findSameMoneyEntry([pay("花子", 230_000), pay("次郎", 240_000)], "2026-03-25", 710_000, "out", bank)).toBeNull();
+  });
+});
+
+describe("fixConsumptionTax", () => {
+  const l = (name: string, debit: number, credit: number, taxCategory: string | null = null) => ({ name, debit, credit, taxCategory });
+  const isTax = (x: { name: string }) => /仮払消費税|仮受消費税/.test(x.name);
+  it("AIの1円のずれを直す（税込の合計は変えない）", () => {
+    const r = fixConsumptionTax([l("水道光熱費", 13550, 0, "purchase_10"), l("仮払消費税", 1356, 0), l("普通預金", 0, 14906)], isTax);
+    expect(r.map((x) => [x.debit, x.credit])).toEqual([[13551, 0], [1355, 0], [0, 14906]]);
+    const s = fixConsumptionTax([l("普通預金", 129700, 0), l("売上高", 0, 117909, "sales_10"), l("仮受消費税", 0, 11791)], isTax);
+    expect(s.map((x) => x.credit)).toEqual([0, 117910, 11790]);
+  });
+  it("合っているとき・大きく違うとき・税の行が無いとき・行が複数のときは触らない", () => {
+    const ok = [l("水道光熱費", 28000, 0, "purchase_10"), l("仮払消費税", 2800, 0), l("普通預金", 0, 30800)];
+    expect(fixConsumptionTax(ok, isTax)).toBe(ok);
+    const far = [l("租税公課", 30000, 0, "purchase_10"), l("仮払消費税", 500, 0), l("普通預金", 0, 30500)];
+    expect(fixConsumptionTax(far, isTax)).toBe(far);
+    const gross = [l("水道光熱費", 30800, 0, "purchase_10"), l("普通預金", 0, 30800)];
+    expect(fixConsumptionTax(gross, isTax)).toBe(gross);
+  });
+});
+
+describe("splitConsumptionTax", () => {
+  type L = { name: string; debit: number; credit: number; taxCategory: string | null };
+  const l = (name: string, debit: number, credit: number, taxCategory: string | null = null): L => ({ name, debit, credit, taxCategory });
+  const isTax = (x: L) => /仮払消費税|仮受消費税/.test(x.name);
+  const make = (side: "debit" | "credit", n: number) => (side === "debit" ? l("仮払消費税", n, 0) : l("仮受消費税", 0, n));
+  it("税込の1行を、税抜と消費税に分ける", () => {
+    expect(splitConsumptionTax([l("普通預金", 330000, 0), l("売上高", 0, 330000, "sales_10")], isTax, make).map((x) => [x.name, x.debit, x.credit])).toEqual([
+      ["普通預金", 330000, 0],
+      ["売上高", 0, 300000],
+      ["仮受消費税", 0, 30000],
+    ]);
+    expect(splitConsumptionTax([l("外注費", 45000, 0, "purchase_10"), l("普通預金", 0, 45000)], isTax, make).map((x) => x.debit)).toEqual([40910, 4090, 0]);
+  });
+  it("もう分けてある・税率の無い区分・経過措置・返品は触らない", () => {
+    for (const x of [
+      [l("外注費", 40910, 0, "purchase_10"), l("仮払消費税", 4090, 0), l("普通預金", 0, 45000)],
+      [l("現金", 10000, 0), l("普通預金", 0, 10000)],
+      [l("租税公課", 1000, 0, "purchase_out_of_scope"), l("普通預金", 0, 1000)],
+      [l("外注費", 45000, 0, "purchase_10_trans_70"), l("普通預金", 0, 45000)],
+      [l("売上高", 1100, 0, "sales_10"), l("普通預金", 0, 1100)],
+    ]) expect(splitConsumptionTax(x, isTax, make)).toBe(x);
   });
 });

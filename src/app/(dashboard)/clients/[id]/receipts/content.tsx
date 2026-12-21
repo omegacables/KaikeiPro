@@ -57,7 +57,7 @@ import {
   getStatementLines,
   extractStatementTransactions,
   setStatementLineStatus,
-  createJournalsFromStatementLines,
+  processStatementLines,
 } from "@/actions/statement-lines";
 import type { StatementLine } from "@/types/index";
 import Link from "next/link";
@@ -67,6 +67,7 @@ import { MonthInput } from "@/components/ui/month-input";
 import { hiddenMonthsOutside, monthLabel, monthRange } from "@/lib/receipt-period";
 import { ReceiptThumbnail } from "@/components/receipt-thumbnail";
 import { handleBarKeyNav } from "@/lib/key-nav";
+import { statementPeriod, statementState, statementTitle, type StatementSummary } from "@/lib/statement-lines";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -131,6 +132,10 @@ interface ReceiptData {
   invoiceNumber?: string;
   documentType?: DocumentType;
   statementSubtype?: "bank" | "card" | "other";
+  /** 明細書のとき: 期間・入金と出金の合計・行の処理の進み具合 */
+  statement: StatementSummary | null;
+  /** 仕訳が確認済（自動で処理したか、人が確かめた） */
+  confirmed: boolean;
   possibleDuplicate?: boolean;
   ocrConfidence?: number;
   folderId?: string | null;
@@ -153,9 +158,36 @@ const statusConfig: Record<
   uploaded: { label: "アップロード済", variant: "muted", icon: Upload, step: 1 },
   processing: { label: "処理中", variant: "warning", icon: Clock, step: 2 },
   ocr_done: { label: "OCR完了", variant: "accent", icon: ScanLine, step: 3 },
-  reviewed: { label: "確認待ち", variant: "default", icon: FileCheck, step: 4 },
-  journalized: { label: "仕訳済", variant: "success", icon: BookOpen, step: 5 },
+  reviewed: { label: "要確認", variant: "warning", icon: FileCheck, step: 4 },
+  journalized: { label: "処理済み", variant: "success", icon: BookOpen, step: 5 },
 };
+
+/**
+ * 一覧・詳細に出す状態。自動で片づいたものは「処理済み」、人が確かめるものだけ「要確認」にする。
+ * 明細書は行の進み具合から、領収書は仕訳が要確認かどうかから決める。
+ */
+function statusView(r: Pick<ReceiptData, "status" | "needsReview" | "statement" | "documentType">) {
+  if (r.documentType === "statement") {
+    const s = statementState(r.statement);
+    if (s === "done") return statusConfig.journalized;
+    if (s === "review") return statusConfig.reviewed;
+  }
+  if (r.status === "journalized" && r.needsReview) return statusConfig.reviewed;
+  return statusConfig[r.status];
+}
+
+/** 金額の欄。明細書は1つの金額にならないので、入金と出金の合計を出す */
+function AmountText({ r, className }: { r: ReceiptData; className?: string }) {
+  if (!r.statement) return <span className={className}>{formatCurrency(r.amount)}</span>;
+  return (
+    <span className="block text-sm font-bold leading-relaxed">
+      <span className="block">入金 {formatCurrency(r.statement.deposit)}</span>
+      <span className="block">出金 {formatCurrency(r.statement.withdrawal)}</span>
+    </span>
+  );
+}
+/** 日付の欄。明細書は期間と行の数を出す */
+const dateText = (r: ReceiptData) => (r.statement ? `${statementPeriod(r.statement)}（${r.statement.count}行）` : formatDate(r.date));
 
 const paymentMethodConfig: Record<
   PaymentMethod,
@@ -261,6 +293,7 @@ export function ReceiptsPageContent({
             amount_jpy?: number;
             confidence?: number;
             statement_subtype?: "bank" | "card" | "other";
+            statement_issuer?: string;
             possible_duplicate?: boolean;
             box?: [number, number, number, number];
             photo_index?: number;
@@ -268,8 +301,9 @@ export function ReceiptsPageContent({
           } | null;
           return {
             id: r.id,
-            vendor: ocr?.vendor_name ?? "不明",
-            date: ocr?.date ?? ocr?.issued_date ?? r.uploaded_at.split("T")[0],
+            // 明細書は1つの店・1つの日付にならないので、「銀行明細」と期間の最後の日で並べる
+            vendor: (r as { document_type?: string }).document_type === "statement" ? ocr?.vendor_name ?? statementTitle(ocr?.statement_subtype, ocr?.statement_issuer) : ocr?.vendor_name ?? "不明",
+            date: ocr?.date ?? ocr?.issued_date ?? r.statement?.to ?? r.uploaded_at.split("T")[0],
             amount: ocr?.amount_total ?? ocr?.total_amount ?? 0,
             paymentMethod: (r.payment_method ?? null) as PaymentMethod | null,
             status: r.status as ReceiptStatus,
@@ -306,6 +340,8 @@ export function ReceiptsPageContent({
               return dt;
             })(),
             statementSubtype: ocr?.statement_subtype,
+            statement: (r as { document_type?: string }).document_type === "statement" ? r.statement : null,
+            confirmed: r.confirmed,
             possibleDuplicate: ocr?.possible_duplicate === true,
             ocrConfidence: typeof ocr?.confidence === "number" ? ocr.confidence : undefined,
             folderId: (r as { folder_id?: string | null }).folder_id ?? null,
@@ -1065,7 +1101,7 @@ export function ReceiptsPageContent({
       ) : viewMode === "grid" ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {filtered.map((receipt) => {
-            const sCfg = statusConfig[receipt.status];
+            const sCfg = statusView(receipt);
             const pCfg = (receipt.paymentMethod && paymentMethodConfig[receipt.paymentMethod]) || defaultPaymentConfig;
             const SIcon = sCfg.icon;
             const PIcon = pCfg.icon;
@@ -1123,7 +1159,8 @@ export function ReceiptsPageContent({
                       )}
                     </>
                   )}
-                  <div className="absolute top-2 right-2">
+                  {/* 写真の上でも読めるよう、札の下に地の色を敷く */}
+                  <div className="absolute top-2 right-2 rounded-full bg-card">
                     <Badge variant={sCfg.variant} className="text-[10px]">
                       <SIcon className="size-3 mr-1" />
                       {sCfg.label}
@@ -1133,9 +1170,11 @@ export function ReceiptsPageContent({
 
                 <CardContent className="pt-3 pb-4">
                   <div className="flex items-center gap-1 mb-1 flex-wrap">
-                    <Badge variant={receipt.direction === "issued" ? "accent" : "muted"} className="text-[10px]">
-                      {receipt.direction === "issued" ? "発行" : "受領"}
-                    </Badge>
+                    {receipt.documentType !== "statement" && (
+                      <Badge variant={receipt.direction === "issued" ? "accent" : "muted"} className="text-[10px]">
+                        {receipt.direction === "issued" ? "発行" : "受領"}
+                      </Badge>
+                    )}
                     {(() => {
                       const pos = photoPosition(receipt);
                       return pos ? (
@@ -1146,15 +1185,15 @@ export function ReceiptsPageContent({
                     })()}
                     {showInvoiceCheck && (() => {
                       const ic = checkInvoiceNumber(receipt.invoiceNumber);
-                      // 形式不正は下の「要確認」バッジに集約するため、ここでは適格／番号なしのみ表示
-                      if (ic === "invalid") return null;
+                      // 形式不正は、確かめる前なら「要確認」に集約する。自動で処理済みになったあとも、番号の誤りは見えるようにしておく
+                      if (ic === "invalid" && !receipt.confirmed) return null;
                       return (
                         <Badge variant={invoiceCheckConfig[ic].variant} className="text-[10px]">
                           {invoiceCheckConfig[ic].label}
                         </Badge>
                       );
                     })()}
-                    {getReviewReasons(receipt, showInvoiceCheck).length > 0 && (
+                    {sCfg !== statusConfig.reviewed && getReviewReasons(receipt, showInvoiceCheck).length > 0 && (
                       <Badge variant="warning" className="text-[10px]">
                         <AlertTriangle className="size-3 mr-1" />
                         要確認
@@ -1165,16 +1204,19 @@ export function ReceiptsPageContent({
                     {receipt.vendor}
                   </h4>
                   <p className="text-xs text-muted-foreground mt-1">
-                    {formatDate(receipt.date)}
+                    {dateText(receipt)}
                   </p>
-                  <p className="text-lg font-bold font-mono text-foreground mt-2">
-                    {formatCurrency(receipt.amount)}
-                  </p>
+                  <div className="text-lg font-bold font-mono text-foreground mt-2">
+                    <AmountText r={receipt} />
+                  </div>
                   <div className="flex flex-wrap items-center justify-between mt-3 gap-2">
-                    <Badge variant="muted" className="text-[10px]">
-                      <PIcon className="size-3 mr-1" />
-                      {pCfg.label}
-                    </Badge>
+                    {/* 明細書に支払方法は無い */}
+                    {receipt.statement ? <span /> : (
+                      <Badge variant="muted" className="text-[10px]">
+                        <PIcon className="size-3 mr-1" />
+                        {pCfg.label}
+                      </Badge>
+                    )}
                     {receipt.category && (
                       <span className="text-[10px] text-muted-foreground">
                         {receipt.category}
@@ -1241,7 +1283,7 @@ export function ReceiptsPageContent({
               </thead>
               <tbody>
                 {filtered.map((receipt) => {
-                  const sCfg = statusConfig[receipt.status];
+                  const sCfg = statusView(receipt);
                   const pCfg = (receipt.paymentMethod && paymentMethodConfig[receipt.paymentMethod]) || defaultPaymentConfig;
                   const SIcon = sCfg.icon;
                   const PIcon = pCfg.icon;
@@ -1262,7 +1304,7 @@ export function ReceiptsPageContent({
                       <td className="px-4 py-3 font-medium text-foreground">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate">{receipt.vendor}</span>
-                          {getReviewReasons(receipt, showInvoiceCheck).length > 0 && (
+                          {sCfg !== statusConfig.reviewed && getReviewReasons(receipt, showInvoiceCheck).length > 0 && (
                             <Badge variant="warning" className="text-[10px] shrink-0">
                               <AlertTriangle className="size-3 mr-1" />
                               要確認
@@ -1271,22 +1313,24 @@ export function ReceiptsPageContent({
                         </div>
                       </td>
                       <td className="px-4 py-3 text-muted-foreground whitespace-nowrap">
-                        {formatDate(receipt.date)}
+                        {dateText(receipt)}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-bold">
-                        {formatCurrency(receipt.amount)}
+                      <td className="px-4 py-3 text-right font-mono font-bold whitespace-nowrap">
+                        <AmountText r={receipt} />
                       </td>
                       <td className="px-4 py-3 text-center">
-                        <Badge variant="muted" className="text-[10px]">
-                          <PIcon className="size-3 mr-1" />
-                          {pCfg.label}
-                        </Badge>
+                        {!receipt.statement && (
+                          <Badge variant="muted" className="text-[10px]">
+                            <PIcon className="size-3 mr-1" />
+                            {pCfg.label}
+                          </Badge>
+                        )}
                       </td>
                       {showInvoiceCheck && (() => {
                         const ic = checkInvoiceNumber(receipt.invoiceNumber);
                         return (
                           <td className="px-4 py-3 text-center">
-                            {ic === "invalid" ? (
+                            {ic === "invalid" && !receipt.confirmed ? (
                               <span className="text-xs text-muted-foreground">-</span>
                             ) : (
                               <Badge variant={invoiceCheckConfig[ic].variant} className="text-[10px]">
@@ -1344,13 +1388,24 @@ export function ReceiptsPageContent({
       {/* Summary */}
       {!processingOnly && (
       <div className="mt-4 flex justify-between items-center text-xs text-muted-foreground">
-        <span>{filtered.length}件の領収書を表示</span>
-        <span>
-          合計金額:{" "}
-          <span className="font-mono font-bold text-foreground">
-            {formatCurrency(filtered.reduce((s, r) => s + r.amount, 0))}
-          </span>
-        </span>
+        {lockedDocType === "statement" ? (
+          <>
+            <span>{filtered.length}枚の明細書を表示</span>
+            <span className="font-mono font-bold text-foreground">
+              入金 {formatCurrency(filtered.reduce((s, r) => s + (r.statement?.deposit ?? 0), 0))} ／ 出金 {formatCurrency(filtered.reduce((s, r) => s + (r.statement?.withdrawal ?? 0), 0))}
+            </span>
+          </>
+        ) : (
+          <>
+            <span>{filtered.length}件の領収書を表示</span>
+            <span>
+              合計金額:{" "}
+              <span className="font-mono font-bold text-foreground">
+                {formatCurrency(filtered.reduce((s, r) => s + r.amount, 0))}
+              </span>
+            </span>
+          </>
+        )}
       </div>
       )}
 
@@ -1459,7 +1514,7 @@ export function ReceiptsPageContent({
 
               {/* Status badge */}
               {(() => {
-                const sCfg = statusConfig[selectedData.status];
+                const sCfg = statusView(selectedData);
                 const SIcon = sCfg.icon;
                 return (
                   <div className="flex items-center gap-2 flex-wrap">
@@ -1495,7 +1550,7 @@ export function ReceiptsPageContent({
                       ))}
                     </ul>
                     <p className="text-[10px] text-muted-foreground mt-2">
-                      ※ 上部の「編集」から原本を確認して修正してください。仕訳済みの場合は下部の「仕訳済を解除」で編集可能に戻せます。
+                      ※ 上部の「編集」から原本を確認して修正してください。処理済みの場合は下部の「処理済みを解除」で編集できるようになります。
                     </p>
                   </div>
                 );
@@ -1665,18 +1720,18 @@ export function ReceiptsPageContent({
                   </div>
                   <p className="font-mono text-sm text-foreground -mt-2">{selectedData.id}</p>
                   <div>
-                    <span className="text-xs text-muted-foreground">{partnerLabel}</span>
+                    <span className="text-xs text-muted-foreground">{selectedData.documentType === "statement" ? "明細の種類" : partnerLabel}</span>
                     <p className="text-sm font-medium text-foreground">{selectedData.vendor}</p>
                   </div>
                   <div>
-                    <span className="text-xs text-muted-foreground">日付</span>
-                    <p className="text-sm text-foreground">{formatDate(selectedData.date)}</p>
+                    <span className="text-xs text-muted-foreground">{selectedData.statement ? "期間" : "日付"}</span>
+                    <p className="text-sm text-foreground">{dateText(selectedData)}</p>
                   </div>
                   <div>
                     <span className="text-xs text-muted-foreground">金額</span>
-                    <p className="text-xl font-bold font-mono text-foreground">
-                      {formatCurrency(selectedData.amount)}
-                    </p>
+                    <div className="text-xl font-bold font-mono text-foreground">
+                      <AmountText r={selectedData} />
+                    </div>
                     {/* 外貨の場合、原通貨情報を表示 */}
                     {selectedData.currency && selectedData.currency !== "JPY" && selectedData.originalAmount && (
                       <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -1997,7 +2052,7 @@ export function ReceiptsPageContent({
                       disabled={updatingStatus}
                     >
                       {updatingStatus ? <Loader2 className="size-4 mr-2 animate-spin" /> : <FileCheck className="size-4 mr-2" />}
-                      確認待ちにする
+                      要確認に戻す
                     </Button>
                   )}
                   {(selectedData.status === "reviewed" || selectedData.status === "ocr_done") && (
@@ -2008,7 +2063,7 @@ export function ReceiptsPageContent({
                       disabled={updatingStatus}
                     >
                       {updatingStatus ? <Loader2 className="size-4 mr-2 animate-spin" /> : <BookOpen className="size-4 mr-2" />}
-                      仕訳済にする
+                      処理済みにする
                     </Button>
                   )}
                   {selectedData.status === "journalized" && (
@@ -2020,7 +2075,7 @@ export function ReceiptsPageContent({
                         disabled={updatingStatus}
                       >
                         {updatingStatus ? <Loader2 className="size-4 mr-2 animate-spin" /> : <Pencil className="size-4 mr-2" />}
-                        仕訳済を解除して編集可能に戻す
+                        処理済みを解除して編集できるようにする
                       </Button>
                       <p className="text-[10px] text-muted-foreground px-1">
                         ※ 解除すると上部に「編集」が表示され、インボイス番号などを修正できます。作成済みの仕訳は削除されません。
@@ -2054,7 +2109,7 @@ export function ReceiptsPageContent({
 }
 
 // ---------------------------------------------------------------------------
-// 明細書の取引行セクション（抽出 → レビュー → 一括仕訳化）
+// 明細書の取引行セクション（取り込んだときに自動で仕訳になる。残った行だけここで確かめる）
 // ---------------------------------------------------------------------------
 
 const subtypeConfig: Record<"bank" | "card" | "other", { label: string; fixed: string }> = {
@@ -2068,7 +2123,7 @@ const lineStatusConfig: Record<
   { label: string; variant: "muted" | "success" | "warning" }
 > = {
   pending: { label: "未仕訳", variant: "warning" },
-  journalized: { label: "仕訳済", variant: "success" },
+  journalized: { label: "処理済み", variant: "success" },
   ignored: { label: "除外", variant: "muted" },
 };
 
@@ -2137,11 +2192,16 @@ function StatementLinesSection({
     setJournalizing(true);
     setError(null);
     try {
-      const res = await createJournalsFromStatementLines(ids);
-      if (res.failed > 0) {
-        setError(
-          `${res.success}件を仕訳化、${res.failed}件失敗：${res.errors.slice(0, 3).join(" / ")}`
-        );
+      // 選んだ行は50行ずつ処理する
+      const total = { confirmed: 0, review: 0, held: 0 };
+      for (let i = 0; i < ids.length; i += 50) {
+        const res = await processStatementLines(receiptId, ids.slice(i, i + 50));
+        total.confirmed += res.confirmed;
+        total.review += res.review;
+        total.held += res.held;
+      }
+      if (total.held > 0) {
+        setError(`${total.confirmed + total.review}件を仕訳にしました。${total.held}件は仕訳にできませんでした（理由は行の下に出ています）。`);
       }
       setSelected(new Set());
       load();
@@ -2187,7 +2247,7 @@ function StatementLinesSection({
       <div className="text-[11px] text-muted-foreground mb-3 bg-muted/10 rounded-md px-3 py-2">
         種別: <span className="font-bold text-foreground">{sc.label}</span> ／ 相手勘定の固定側:{" "}
         <span className="font-bold text-foreground">{sc.fixed}</span>
-        <span className="block mt-0.5">仕訳は「確認待ち（下書き）」として作成されます。仕訳入力で内容をご確認ください。</span>
+        <span className="block mt-0.5">仕訳は自動で作り、処理済みにします。用途の分からない行だけ、要確認ボックスで質問します。</span>
       </div>
 
       {error && (
@@ -2232,7 +2292,7 @@ function StatementLinesSection({
                     className="h-8 text-xs"
                   >
                     {journalizing ? <Loader2 className="size-3.5 mr-1.5 animate-spin" /> : <Check className="size-3.5 mr-1.5" />}
-                    選択を仕訳化
+                    選択を仕訳にする
                   </Button>
                 )}
                 <Button
@@ -2241,7 +2301,7 @@ function StatementLinesSection({
                   disabled={journalizing}
                   className="h-8 text-xs"
                 >
-                  全て仕訳化
+                  全て仕訳にする
                 </Button>
               </div>
             </div>
@@ -2292,6 +2352,7 @@ function StatementLinesSection({
                         {l.counterparty && (
                           <span className="block text-[10px] text-muted-foreground">{l.counterparty}</span>
                         )}
+                        {l.note && l.status !== "journalized" && <span className="block text-[11px] text-warning">{l.note}</span>}
                       </td>
                       <td className="px-2 py-2 text-right font-mono text-success">
                         {isDeposit ? formatCurrency(abs) : ""}

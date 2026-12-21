@@ -5,7 +5,7 @@ import { assertRecordsAccess, assertClientAccess, resolveClientIdForRecord } fro
 import { recordLearnedRule } from "./learned-rules";
 import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { defaultTaxCategory, sanitizeTaxCategory, taxCategoryAllowed, taxCategoryInfo } from "@/lib/tax-category";
-import type { Database } from "@/types/database";
+import type { Database, Json } from "@/types/database";
 import { dbError } from "@/lib/db-error";
 
 type JournalEntryRow = Database["public"]["Tables"]["journal_entries"]["Row"];
@@ -353,6 +353,22 @@ export async function deleteJournalEntries(ids: string[]): Promise<void> {
     await admin.from("invoices").delete().in("id", invoiceIds);
   }
 
+  // 通帳・カード明細の行から作った仕訳なら、行を「未仕訳」に戻す（戻さないと、仕訳が無いのに仕訳済のまま残る）。
+  // 人が消したものなので、自動ではもう作らない（選んで「仕訳にする」を押せば作れる）
+  const { data: stmtLines } = await admin.from("statement_lines").select("id, receipt_id, raw_data").in("journal_entry_id", ids);
+  for (const l of stmtLines ?? []) {
+    await admin
+      .from("statement_lines")
+      .update({
+        status: "pending",
+        journal_entry_id: null,
+        raw_data: { ...((l.raw_data as Record<string, unknown> | null) ?? {}), auto_note: "作った仕訳が削除されました" } as Json,
+      })
+      .eq("id", l.id);
+  }
+  const stmtReceipts = [...new Set((stmtLines ?? []).map((l) => l.receipt_id as string))];
+  if (stmtReceipts.length) await admin.from("receipts").update({ status: "reviewed" }).in("id", stmtReceipts);
+
   // 明細を先に削除（FK制約）
   await admin
     .from("journal_entry_lines")
@@ -391,11 +407,15 @@ export type JournalImportVoucher = {
   statementLineId?: string | null;
   /** カードの利用明細の行なら、その利用の金額と向き（out=利用、in=返金）。カード取引の画面にも載せるのに使う */
   cardUse?: { amount: number; direction: "in" | "out"; description: string } | null;
+  /** AIが自動で登録するとき: 用途などを利用者に確かめる仕訳（下書き・要確認で作り、確かめるまで試算表に入れない） */
+  needsReview?: boolean;
 };
 
 export type JournalImportResult = {
   created: number;
   errors: { row: number; message: string }[];
+  /** 作った仕訳（渡した vouchers の何番目か・仕訳の id） */
+  entries: { index: number; id: string }[];
 };
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -425,8 +445,9 @@ export async function importJournalEntries(
    * source: 仕訳の出どころ。通帳の明細から作った仕訳は "bank"、カードの明細は "card"（どちらも摘要と科目を学習する）。
    * cardAccountId: カードの明細のとき、どのカードか。渡すと、登録した行をカード取引の画面にも「仕訳済」で載せる
    * （AIの取込箱から入れたカード明細も、カード取引の画面で見られるようにするため）
+   * auto: AIが人の確認なしで登録するとき。人が確かめた正解ではないので、摘要と科目の学習はしない
    */
-  options: { source?: "import" | "bank" | "card"; cardAccountId?: string | null } = {}
+  options: { source?: "import" | "bank" | "card"; cardAccountId?: string | null; auto?: boolean } = {}
 ): Promise<JournalImportResult> {
   const source = options.source ?? "import";
   if (options.cardAccountId) {
@@ -473,6 +494,7 @@ export async function importJournalEntries(
     .eq("status", "locked");
 
   const errors: { row: number; message: string }[] = [];
+  const entries: JournalImportResult["entries"] = [];
   let created = 0;
 
   for (let i = 0; i < vouchers.length; i++) {
@@ -520,8 +542,11 @@ export async function importJournalEntries(
         client_id: clientId,
         entry_date: date,
         description: v.description?.trim() || null,
-        // 人が表で中身を確かめ、選んで「登録」を押したものなので確認済にする
-        status: "confirmed",
+        // 人が表で中身を確かめて「登録」を押したものか、AIが自信をもって作ったものなので確認済にする。
+        // AIが迷ったものだけ、下書き・要確認で作る
+        status: v.needsReview ? "draft" : "confirmed",
+        needs_review: v.needsReview === true,
+        ...(options.auto ? { metadata: { auto_registered: true } } : {}),
         source,
         created_by: user.id,
       })
@@ -569,7 +594,7 @@ export async function importJournalEntries(
       await classifyEntryLines(supabase, [entry.id]).catch((e) => console.error("[import] 税区分の判別に失敗:", e));
       const firstDebit = rows.find((r) => (r.debit_amount ?? 0) > 0);
       const firstCredit = rows.find((r) => (r.credit_amount ?? 0) > 0);
-      if (firstDebit && firstCredit) {
+      if (firstDebit && firstCredit && !options.auto) {
         await recordLearnedRule(clientId, {
           keyword: v.description ?? null,
           accountId: firstDebit.account_id,
@@ -577,10 +602,11 @@ export async function importJournalEntries(
         });
       }
     }
+    entries.push({ index: i, id: entry.id });
     created++;
   }
 
-  return { created, errors };
+  return { created, errors, entries };
 }
 
 // 摘要の予測候補: 直近の仕訳から重複を除いた摘要リストを返す（新しい順）

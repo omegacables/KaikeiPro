@@ -95,7 +95,7 @@ export function Header() {
   useEffect(() => {
     if (user?.role === "client") return;
     loadClients().then(setClientList);
-  }, [user?.role]);
+  }, [user?.role, user?.id]);
 
   // 今の顧問先の名前。一覧に載っていればそこから引き、サーバーへ行かない。
   // pathname ではなく顧問先IDに反応させる（画面を移るたびに読み直さない）

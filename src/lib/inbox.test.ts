@@ -154,3 +154,27 @@ describe("INBOX_JOURNAL_BATCH", () => {
     expect(parts.flat()).toEqual(ids);
   });
 });
+
+describe("自動処理で要確認にしたときの質問", () => {
+  const base = { fileName: "a.jpg", perPersonLimit: 10000, underLimitAccount: "会議費" };
+  const ocr = { date: "2026-12-01", vendor_name: "文具店", amount_total: 1280, confidence: 0.95, legibility: "clear" as const };
+  const journal = (reasons: string[], needsReview = true) => ({
+    needsReview, reasons, description: "文具", question: null,
+    lines: [{ accountName: "消耗品費", debit: 1280, credit: 0, entertainmentKind: null, attendees: null }, { accountName: "現金", debit: 0, credit: 1280, entertainmentKind: null, attendees: null }],
+  });
+  it("自動で確認済にしたものは聞かない", () => {
+    expect(reviewQuestionFor({ ...base, ocr, journal: journal([], false) })).toBeNull();
+  });
+  it("手書き・日付が読めないものは、その内容を聞く", () => {
+    expect(reviewQuestionFor({ ...base, ocr: { ...ocr, handwritten: true }, journal: journal(["handwritten"]) })?.title).toBe("手書きの確認");
+    expect(reviewQuestionFor({ ...base, ocr: { ...ocr, date: undefined }, journal: journal(["missing"]) })?.title).toBe("日付の確認");
+  });
+  it("写真の枚数は1件目で1回だけ聞く", () => {
+    const count = { seen: 5, read: 4 };
+    const first = reviewQuestionFor({ ...base, ocr: { ...ocr, count_check: count, photo_index: 1 }, journal: journal(["count"]) });
+    expect(first?.title).toBe("写真の枚数の確認");
+    expect(first?.question).toContain("5枚");
+    expect(reviewQuestionFor({ ...base, ocr: { ...ocr, count_check: count, photo_index: 2 }, journal: journal(["count"]) })).toBeNull();
+    expect(reviewQuestionFor({ ...base, ocr: { ...ocr, handwritten: true, count_check: count, photo_index: 2 }, journal: journal(["handwritten", "count"]) })?.title).toBe("手書きの確認");
+  });
+});

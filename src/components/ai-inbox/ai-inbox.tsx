@@ -9,7 +9,6 @@
  * 分析中は Thinking Orb（libraries.dev）を出し、要確認はチャットで答えられる（音声入力も可）。
  */
 
-import { extractStatementTransactions } from "@/actions/statement-lines";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BorderBeam } from "border-beam";
@@ -20,19 +19,15 @@ import { getReceiptThumbnailUrls } from "@/actions/receipt-storage";
 import {
   uploadInboxFile,
   triageInboxDocument,
-  readInboxReceipt,
-  listInboxPendingJournals,
-  journalizeInboxReceipts,
-  finishInboxReceipt,
-  processInboxStatement,
   settleInboxNonTransaction,
   classifyInboxTable,
   listInboxItems,
   type InboxItem,
   type InboxReceiptResult,
-  type StatementSuggestion,
 } from "@/actions/ai-inbox";
-import { chunk, inboxFileKind, splitTable, classifyTable, friendlyActionError, MAX_DOCUMENT_BYTES, INBOX_JOURNAL_BATCH, INBOX_REASON_LABELS, type TableKind } from "@/lib/inbox";
+import { inboxFileKind, splitTable, classifyTable, friendlyActionError, MAX_DOCUMENT_BYTES, INBOX_REASON_LABELS, type TableKind } from "@/lib/inbox";
+import { runReceipt, runStatement, statementMessage } from "./auto-run";
+import { AutoBacklog } from "./auto-backlog";
 import { decodeText, gridFromText, gridsFromExcel } from "@/lib/payroll-file";
 import { AiOrb, AiWorkingLine, STAGE_ORB, useDocTheme } from "./thinking";
 import { InboxChat } from "./inbox-chat";
@@ -125,7 +120,6 @@ export function AiInbox({
   clientId,
   canWrite,
   onTable,
-  onStatement,
   candidatesHref,
   portal = false,
   onProcessed,
@@ -134,16 +128,13 @@ export function AiInbox({
   canWrite: boolean;
   /** 仕訳・通帳・カードの表を、画面の既存の確認の表に渡す */
   onTable?: (kind: "journal" | "bank" | "card", file: File, table: InboxTable) => void;
-  /** 通帳・カード明細のPDFから作った仕訳の候補を、画面の確認の表に渡す */
-  onStatement?: (file: File, result: { suggestions: StatementSuggestion[]; warnings: string[]; subtype: "bank" | "card" }) => void;
   /**
    * 仕訳の候補の表が、この画面ではなく別の画面（仕訳入力）にあるとき、その画面のURL。
    * 知らせの文を「この下の枠で」ではなく「仕訳入力の画面で」にし、そこへのリンクを付ける
    */
   candidatesHref?: string;
   /**
-   * 顧問先ポータル（顧問先の人が使う画面）。表（CSV・Excel）は受け付けず、
-   * 通帳・カード明細は行を読み取って保存するだけにする（仕訳は事務所が確かめて作る）。
+   * 顧問先ポータル（顧問先の人が使う画面）。表（CSV・Excel）は受け付けない。
    * 事務所用の画面へのリンクは出さない
    */
   portal?: boolean;
@@ -253,23 +244,13 @@ export function AiInbox({
     patch(q.id, { label: triage.label });
 
     if (triage.kind === "statement") {
-      patch(q.id, { stage: "statement" });
-      const subtype = triage.subtype ?? "bank";
-      const box = subtype === "card" ? "カード明細" : "銀行明細";
-      if (portal) {
-        // 顧問先の画面では行を読み取って保存するだけ。仕訳は事務所が証憑管理で確かめて作る
-        const lines = await extractStatementTransactions(saved.receiptId);
-        patch(q.id, { stage: "done", message: `${lines.length}行の取引を読み取って保存しました。仕訳は担当の事務所が確かめて作ります。` });
-        return;
-      }
-      const res = unwrap(await processInboxStatement(saved.receiptId, subtype));
-      onStatement?.(q.file, { ...res, subtype });
+      // 行を読み取り、そのまま自動で仕訳にする。迷った行だけ要確認ボックスで聞く
+      const res = await runStatement(saved.receiptId, true, (stage, busyText) => patch(q.id, { stage, busyText }));
       patch(q.id, {
-        stage: "done",
-        message: candidatesHref
-          ? `${res.lineCount}行の取引を読み取りました。仕訳入力の画面の「${box}」の表で、仕訳の候補を確かめて登録してください。`
-          : `${res.lineCount}行の取引を読み取りました。下の「${box}」の表で仕訳の候補を確かめて登録してください。`,
-        link: candidatesLink,
+        stage: res.review > 0 ? "review" : "done",
+        busyText: undefined,
+        message: statementMessage(res),
+        link: portal ? undefined : { href: `/clients/${clientId}/documents?tab=statements`, text: "証憑管理で見る" },
       });
       return;
     }
@@ -294,40 +275,20 @@ export function AiInbox({
       return;
     }
 
-    await readReceipt(q, saved.receiptId);
+    await readReceipt(q, saved.receiptId, { expectedCount: triage.count });
   };
 
   /**
-   * レシート・請求書として読み取り、仕訳（下書き）を作る。
+   * レシート・請求書として読み取り、仕訳を作る。
    * 読み取り → 仕訳（数件ずつ）→ 要確認の整理 を、別々の処理に分けて呼ぶ。1回にまとめると、
    * 1枚の写真に多くのレシートがあるとき処理時間の上限（本番で約5分）で切れ、途中までしか入らない。
    * resume: 前の取込が途中で止まった写真・PDF。読み取り直さず、仕訳がまだの証憑だけ続きから作る
    */
-  const readReceipt = async (q: QueueItem, receiptId: string, opts: { resume?: boolean } = {}) => {
-    const note = memo.trim() || null;
-    let pending: string[];
-    let ocrError: string | null = null;
-    if (opts.resume) {
-      patch(q.id, { stage: "journal", choices: undefined });
-      pending = unwrap(await listInboxPendingJournals(receiptId));
-    } else {
-      patch(q.id, { stage: "read", choices: undefined });
-      const read = unwrap(await readInboxReceipt(receiptId, note));
-      pending = read.pending;
-      ocrError = read.ocrError;
-    }
-    let made0 = 0;
-    for (const part of chunk(pending, INBOX_JOURNAL_BATCH)) {
-      patch(q.id, {
-        stage: "journal",
-        busyText: pending.length > 1 ? `${pending.length}件の証憑を読み取りました。仕訳を考えています…（${made0 + 1}〜${made0 + part.length}件目／${pending.length}件）` : undefined,
-      });
-      // 1回が失敗しても止めない（その証憑は仕訳なしで残り、下の整理で要確認ボックスに入る）
-      await journalizeInboxReceipts(part, note).catch((e) => console.error("[ai-inbox] 仕訳の作成に失敗:", e));
-      made0 += part.length;
-    }
+  const readReceipt = async (q: QueueItem, receiptId: string, opts: { resume?: boolean; expectedCount?: number | null } = {}) => {
+    const results = await runReceipt(receiptId, q.file.name, { memo: memo.trim() || null, expectedCount: opts.expectedCount, resume: opts.resume }, (stage, busyText) =>
+      patch(q.id, { stage, busyText, choices: undefined })
+    );
     patch(q.id, { busyText: undefined });
-    const results = unwrap(await finishInboxReceipt(receiptId, q.file.name, ocrError));
     const review = results.filter((r) => r.itemId).length;
     const made = results.filter((r) => r.journalEntryId).length;
     patch(q.id, {
@@ -335,11 +296,11 @@ export function AiInbox({
       results,
       message:
         results.length > 1
-          ? `${results.length}件の証憑を読み取りました。写っている枚数と合っているか確かめてください。`
+          ? `${results.length}件の証憑を読み取りました。${made > review ? `${made - review}件は仕訳にして処理済みにしました。` : ""}${review > 0 ? `${review}件は右の要確認ボックスから答えてください。` : ""}`
           : review > 0
             ? "確認したいことがあります。右の要確認ボックスから答えてください。"
             : made > 0
-              ? "仕訳（下書き）を作りました。"
+              ? "仕訳にして、処理済みにしました。"
               : "読み取りました。仕訳にする書類ではないため、仕訳は作っていません（証憑管理に保存しました）。",
     });
   };
@@ -435,7 +396,7 @@ export function AiInbox({
               {portal
                 ? "レシート・領収書・請求書の写真やPDF、通帳・カード明細のPDFを、まとめてこの箱に入れてください。"
                 : "レシート・領収書・請求書・売上日報の写真やPDF、通帳・カード明細（PDF・CSV）、会計ソフトの仕訳（CSV・Excel）を、まとめてこの箱に入れてください。"}
-              AIが種類を見分けて読み取り、迷った点は質問します。
+              AIが種類を見分けて仕訳まで自動で処理し、読みにくいもの・用途の分からないものだけ質問します。
             </p>
           </div>
           <button
@@ -446,6 +407,17 @@ export function AiInbox({
             AIに相談
           </button>
         </div>
+
+        {canWrite && (
+          <AutoBacklog
+            clientId={clientId}
+            version={doneCount}
+            onProcessed={() => {
+              loadItems();
+              onProcessed?.();
+            }}
+          />
+        )}
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
           {/* 左: 箱と取込の状況 */}

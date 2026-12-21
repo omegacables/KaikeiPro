@@ -32,7 +32,7 @@ import { reconcileBankDeposits } from "@/actions/deposit-csv-ai";
 import { type JournalCsvSuggestion } from "@/actions/journal-csv-ai";
 import { getAccounts } from "@/actions/accounts";
 import { AiInbox, type InboxTable } from "@/components/ai-inbox/ai-inbox";
-import { analyzeInboxJournalTable, analyzeInboxBankTable, type StatementSuggestion } from "@/actions/ai-inbox";
+import { analyzeInboxJournalTable, analyzeInboxBankTable } from "@/actions/ai-inbox";
 import { useAuth } from "@/components/providers/auth-provider";
 import Link from "next/link";
 import { DateInput } from "@/components/ui/date-input";
@@ -44,6 +44,7 @@ import { associateAccountIds, suggestEntries, type JournalPattern, type EntrySug
 import { PartnerInput } from "@/components/ui/partner-input";
 import { defaultTaxCategory, taxCategoryAllowed, taxCategoryInfo, taxCategoryOnAccountChange } from "@/lib/tax-category";
 import { checkStatementVoucher } from "@/lib/bank-reference";
+import { decideStatementRow } from "@/lib/auto-approve";
 import { useClientRole } from "@/lib/use-client-role";
 import { handleBarKeyNav } from "@/lib/key-nav";
 import { withholdingOnFee, FEE_ACCOUNT, pickWithholdingAccount, planWithholdingDeduction } from "@/lib/withholding";
@@ -150,8 +151,7 @@ export default function JournalsPage() {
   };
 
   // ---- 銀行CSV AIインポート state ----
-  // statementLineId: 通帳・カード明細のPDFから読んだ行（登録したら行を仕訳済みにする）
-  type EditableSuggestion = BankCsvSuggestion & { selected: boolean; statementLineId?: string };
+  type EditableSuggestion = BankCsvSuggestion & { selected: boolean };
   const [bankFile, setBankFile] = useState<File | null>(null);
   const [bankKind, setBankKind] = useState<"bank" | "card">("bank");
   // カードの明細のとき、どのカードの利用か（登録した行をカード取引の画面にも載せるため）。
@@ -191,7 +191,10 @@ export default function JournalsPage() {
     if (bankFile) bankCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [bankFile]);
 
-  // AIの取込箱から渡された通帳・カード明細の表（CSV・Excel）をAIで解析する
+  // AIが人の確認なしで登録した行の数（残りの行だけを表に出して確かめてもらう）
+  const [bankAutoCount, setBankAutoCount] = useState(0);
+
+  // AIの取込箱から渡された通帳・カード明細の表（CSV・Excel）をAIで解析し、自信のある行はそのまま登録する
   const analyzeBankTable = async (file: File, table: InboxTable, kind: "bank" | "card") => {
     setBankFile(file);
     setBankKind(kind);
@@ -199,6 +202,8 @@ export default function JournalsPage() {
     setBankWarnings([]);
     setBankParseError(null);
     setBankResult(null);
+    setBankAutoCount(0);
+    setReconcileMsg(null);
 
     setBankAnalyzing(true);
     try {
@@ -206,28 +211,25 @@ export default function JournalsPage() {
       const res = await analyzeInboxBankTable(id, table.header, table.rows, kind);
       if (!res.ok) throw new Error(res.error);
       const analysis = res.data;
-      setBankSuggestions(
-        analysis.suggestions.map((s) => ({ ...s, selected: s.confidence >= 0.5 && !s.problem && !s.alreadyBooked }))
-      );
-      setBankWarnings(analysis.warnings);
+      let rest = analysis.suggestions;
+      let autoErrors: JournalImportResult["errors"] = [];
+      // カードを何枚も登録しているときは、どのカードの明細か決められないので、選んでもらってから登録する
+      const cards = kind === "card" ? (await getCardAccounts(id).catch(() => [])).filter((c) => c.is_active) : [];
+      const sure = cards.length > 1 ? [] : rest.filter((s) => decideStatementRow(s) === "confirm");
+      if (sure.length > 0) {
+        const r = await registerBankRows(sure, kind, cards[0]?.id ?? null, true);
+        const done = new Set(r.entries.map((e) => sure[e.index].rowIdx));
+        rest = rest.filter((s) => !done.has(s.rowIdx));
+        autoErrors = r.errors;
+        setBankAutoCount(r.created);
+      }
+      setBankSuggestions(rest.map((s) => ({ ...s, selected: s.confidence >= 0.5 && !s.problem && !s.alreadyBooked })));
+      setBankWarnings([...analysis.warnings, ...autoErrors.map((e) => `行${e.row}: ${e.message}`)]);
     } catch (err) {
       setBankParseError(err instanceof Error ? err.message : "AI解析に失敗しました");
     } finally {
       setBankAnalyzing(false);
     }
-  };
-
-  // 通帳・カード明細のPDF（AIの取込箱で行を読み取り、仕訳の候補にしたもの）を表に出す
-  const showStatementSuggestions = (
-    file: File,
-    res: { suggestions: StatementSuggestion[]; warnings: string[]; subtype: "bank" | "card" }
-  ) => {
-    setBankFile(file);
-    setBankKind(res.subtype);
-    setBankParseError(null);
-    setBankResult(null);
-    setBankSuggestions(res.suggestions.map((s) => ({ ...s, selected: s.confidence >= 0.5 && !s.problem && !s.alreadyBooked })));
-    setBankWarnings(res.warnings);
   };
 
   const handleClearBank = () => {
@@ -288,13 +290,52 @@ export default function JournalsPage() {
   useEffect(() => {
     for (const h of takeInboxHandoffs(id)) {
       const file = new File([], h.fileName);
-      if (h.type === "statement") showStatementSuggestions(file, h.result);
-      else if (h.kind === "journal") analyzeJournalTable(file, h.table);
+      if (h.kind === "journal") analyzeJournalTable(file, h.table);
       else analyzeBankTable(file, h.table, h.kind);
     }
     // 開いたときに一度だけ受け取る
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
+
+  /**
+   * 明細の行を仕訳にする。auto は、人の確認なしでAIが登録するとき（自信のある行だけ）。
+   * 入金行は、未入金の請求書とぴったり合えば消し込む。
+   */
+  const registerBankRows = async (rows: BankCsvSuggestion[], kind: "bank" | "card", cardAccountId: string | null, auto: boolean): Promise<JournalImportResult> => {
+    // 仕訳CSVの取込と同じ登録の仕組みを使う（何行でも・税区分・補助科目つき）
+    const result = await importJournalEntries(
+      id,
+      rows.map((s) => ({
+        date: s.date,
+        description: s.memo,
+        lines: s.lines.map((l) => ({
+          accountCode: l.accountCode,
+          debit: l.debit,
+          credit: l.credit,
+          taxCategory: l.taxCategory,
+          subAccountId: l.subAccountId,
+        })),
+        sourceRows: [s.rowIdx + 1],
+        cardUse: kind === "card" ? { amount: s.amount, direction: s.direction, description: s.description || s.memo } : null,
+      })),
+      kind === "card" ? { source: "card", cardAccountId, auto } : { source: "bank", auto }
+    );
+    if (reconcileOnImport && kind === "bank") {
+      const made = new Set(result.entries.map((e) => e.index));
+      const deposits = rows
+        .filter((s, i) => made.has(i) && s.direction === "in")
+        .map((s) => ({ date: s.date, amount: s.amount, description: s.memo || s.description }));
+      if (deposits.length > 0) {
+        try {
+          const rc = await reconcileBankDeposits(id, deposits);
+          if (rc.created > 0) setReconcileMsg(`入金消込: ${rc.created}件を入金登録（うち${rc.matched}件を自動消込）`);
+        } catch {
+          // 消込の失敗は仕訳作成に影響させない
+        }
+      }
+    }
+    return result;
+  };
 
   const handleBankImport = async () => {
     const selected = bankSuggestions.filter((s) => s.selected);
@@ -302,51 +343,12 @@ export default function JournalsPage() {
     setBankImporting(true);
     setReconcileMsg(null);
     try {
-      // 仕訳CSVの取込と同じ登録の仕組みを使う（何行でも・税区分・補助科目つき）
-      const result = await importJournalEntries(
-        id,
-        selected.map((s) => ({
-          date: s.date,
-          description: s.memo,
-          lines: s.lines.map((l) => ({
-            accountCode: l.accountCode,
-            debit: l.debit,
-            credit: l.credit,
-            taxCategory: l.taxCategory,
-            subAccountId: l.subAccountId,
-          })),
-          sourceRows: [s.rowIdx + 1],
-          statementLineId: s.statementLineId ?? null,
-          cardUse: bankKind === "card" ? { amount: s.amount, direction: s.direction, description: s.description || s.memo } : null,
-        })),
-        bankKind === "card"
-          ? { source: "card", cardAccountId: bankCardAccountId || null }
-          : { source: "bank" }
-      );
-      setBankResult(result);
-
-      // 入金消込連携（オプトイン）: 入金(in)行を対象に、取引先を推定して
-      // 強マッチの未払い請求書がある場合のみ payments/allocation を作成。
-      if (reconcileOnImport && bankKind === "bank") {
-        const deposits = selected
-          .filter((s) => s.direction === "in")
-          .map((s) => ({ date: s.date, amount: s.amount, description: s.memo || s.description }));
-        if (deposits.length > 0) {
-          try {
-            const rc = await reconcileBankDeposits(id, deposits);
-            if (rc.created > 0) {
-              setReconcileMsg(`入金消込: ${rc.created}件を入金登録（うち${rc.matched}件を自動消込）`);
-            }
-          } catch {
-            // 消込の失敗は仕訳作成に影響させない
-          }
-        }
-      }
-
+      const result = await registerBankRows(selected, bankKind, bankCardAccountId || null, false);
       if (result.errors.length === 0) {
         // 全件成功時はクリア（消込メッセージは残す）
         handleClearBank();
       }
+      setBankResult(result);
     } catch (err) {
       setBankParseError(err instanceof Error ? err.message : "登録に失敗しました");
     } finally {
@@ -739,7 +741,6 @@ export default function JournalsPage() {
         clientId={id}
         canWrite={clientRole?.canWrite ?? true}
         onTable={(kind, file, table) => (kind === "journal" ? analyzeJournalTable(file, table) : analyzeBankTable(file, table, kind))}
-        onStatement={showStatementSuggestions}
       />
 
       {/* CSV/Excel AI仕訳インポート（AIで取り込む箱に仕訳の表を入れたとき） */}
@@ -987,8 +988,8 @@ export default function JournalsPage() {
           </CardTitle>
           <p className="text-muted-foreground text-xs mt-1">
             {bankKind === "card"
-              ? "カードの利用明細からAIが仕訳の候補を作りました（相手は未払金）。確かめて、登録する行を選んでください。"
-              : "通帳・入出金明細からAIが仕訳の候補を作りました。確かめて、登録する行を選んでください（CSVは1回50行まで）。"}
+              ? "カードの利用明細からAIが仕訳を作ります（相手は未払金）。自信のある行はそのまま登録し、迷った行だけをこの表に残します。"
+              : "通帳・入出金明細からAIが仕訳を作ります。自信のある行はそのまま登録し、迷った行だけをこの表に残します（CSVは1回50行まで）。"}
           </p>
         </CardHeader>
         <CardContent>
@@ -1072,6 +1073,17 @@ export default function JournalsPage() {
             <div className="mt-4 p-3 rounded-lg bg-primary/5 border border-primary/20 flex items-center gap-2">
               <Loader2 className="size-4 animate-spin text-primary" />
               <p className="text-sm">AIが摘要・取引内容を解析中... (10〜30秒)</p>
+            </div>
+          )}
+
+          {/* AIが自動で登録した行の知らせ */}
+          {!bankAnalyzing && bankFile && bankAutoCount > 0 && (
+            <div className="mt-4 p-3 rounded-lg bg-success/10 border border-success/30 flex items-center gap-2">
+              <Check className="size-4 text-success shrink-0" />
+              <p className="text-sm text-foreground">
+                {bankAutoCount}件は自動で仕訳にして、処理済みにしました。
+                {bankSuggestions.length > 0 ? `残りの${bankSuggestions.length}件を確かめて登録してください。` : "確かめる行はありません。"}
+              </p>
             </div>
           )}
 

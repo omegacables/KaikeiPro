@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createBrowserClient } from "@/lib/supabase-browser";
 import { setCurrentUserId, scopedGetItem, scopedSetItem } from "@/lib/scoped-storage";
+import { setClientCacheUser } from "@/lib/client-cache";
 import type { User } from "@supabase/supabase-js";
 
 /** 複数の会社に入っている顧問先ユーザーが、最後に選んだ会社を覚えておく鍵 */
@@ -61,6 +62,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async function loadUser(authUser: User) {
       setRawUser(authUser);
       setCurrentUserId(authUser.id);
+      setClientCacheUser(authUser.id);
 
       // Check super_admins first
       const { data: superAdmin } = await supabase
@@ -164,6 +166,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } else {
         setUser(null);
         setRawUser(null);
+        setClientCacheUser(null);
         setLoading(false);
       }
     });
@@ -177,6 +180,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     setRawUser(null);
     setCurrentUserId(null);
+    setClientCacheUser(null);
   }
 
   return (

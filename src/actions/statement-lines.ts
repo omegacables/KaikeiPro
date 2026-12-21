@@ -1,13 +1,19 @@
 "use server";
 
 import { getGeminiModel, callGemini } from "@/lib/gemini";
-import { sanitizeTaxCategory } from "@/lib/tax-category";
-import { classifyEntryLines } from "@/lib/tax-classify-db";
 import {
   createServerSupabaseClient,
   createAdminSupabaseClient,
 } from "@/lib/supabase";
-import { resolveClientIdForRecord, assertRecordsAccess } from "@/lib/authz";
+import { resolveClientIdForRecord, assertClientAccess } from "@/lib/authz";
+import { fetchAllRows } from "@/lib/fetch-all";
+import { statementLinesToTable } from "@/lib/inbox";
+import { decideStatementRow } from "@/lib/auto-approve";
+import { compareLines, summarizeStatement, statementState, type LineIdentity, type SummaryLine } from "@/lib/statement-lines";
+import { analyzeBankCsv } from "./bank-csv-ai";
+import { importJournalEntries, type JournalImportVoucher } from "./journals";
+import { reconcileBankDeposits } from "./deposit-csv-ai";
+import type { Json } from "@/types/database";
 import { downloadReceiptImage } from "./receipt-storage";
 import { resolvePrintedDate } from "@/lib/printed-date";
 import { toJstDate } from "@/lib/fiscal";
@@ -31,6 +37,7 @@ function rowToStatementLine(r: DbRow): StatementLine {
     suggested_account_id: (r.suggested_account_id as string) ?? null,
     sort_order: (r.sort_order as number) ?? 0,
     created_at: (r.created_at as string) ?? "",
+    note: ((r.raw_data as { auto_note?: string } | null)?.auto_note) ?? null,
   };
 }
 
@@ -109,7 +116,7 @@ export async function extractStatementTransactions(
     {
       text: `${isPdf ? "このPDF" : "この画像"}は銀行明細・クレジットカード明細などの「明細書」です。明細に含まれる取引行を全て漏れなく読み取り、以下のJSON形式で返してください。JSONのみ返し、説明文は不要です。
 
-{"statement_subtype":"bank|card|other","lines":[{"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02）","description":"摘要","amount":金額数値,"direction":"deposit|withdrawal","balance_after":残高数値またはnull,"counterparty":"取引先名またはnull"}]}
+{"statement_subtype":"bank|card|other","issuer":"銀行名・カード会社名（はっきり書いてあるときだけ。無ければnull）","lines":[{"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02）","description":"摘要","amount":金額数値,"direction":"deposit|withdrawal","balance_after":残高数値またはnull,"counterparty":"取引先名またはnull"}]}
 
 statement_subtype の判定:
 - bank: 銀行口座の入出金明細（普通預金・当座等）
@@ -117,12 +124,13 @@ statement_subtype の判定:
 - other: 上記以外（電子マネー明細・証券明細等）
 
 各行のルール:
-- date_text: 日付欄の文字を書き換えずにそのまま返す（年が2桁でも補わない）
+- date_text: 日付欄の文字を書き換えずにそのまま返す（年が2桁でも補わない。時刻が印字されていれば時刻も入れる）
 - amount: 正の数値（金額の絶対値）で返す
 - direction: 入金/預入/返金は "deposit"、出金/引落/利用/支払は "withdrawal"
 - クレジットカード明細の利用行は通常 "withdrawal"
 - balance_after: 残高列があれば数値、なければ null
 - counterparty: 振込先・利用店名など。不明なら null
+- 画面の写しで、上下の端が切れていて日付か金額が見えない行は含めない
 - 合計行・繰越行・見出し行は含めない（実取引行のみ）`,
     },
   ]));
@@ -133,6 +141,7 @@ statement_subtype の判定:
 
   const parsed = JSON.parse(jsonMatch[0]) as {
     statement_subtype?: string;
+    issuer?: unknown;
     lines?: Array<Record<string, unknown>>;
   };
 
@@ -184,6 +193,7 @@ statement_subtype の判定:
     ...currentOcr,
     document_type: "statement",
     statement_subtype: subtype,
+    ...(typeof parsed.issuer === "string" && parsed.issuer.trim() ? { statement_issuer: parsed.issuer.trim().slice(0, 40) } : {}),
   };
   await admin
     .from("receipts")
@@ -234,7 +244,7 @@ export async function updateStatementLine(
 }
 
 /**
- * 明細行の状態変更（除外/解除）。journalized へは createJournals... 経由でのみ遷移。
+ * 明細行の状態変更（除外/解除）。journalized へは processStatementLines 経由でのみ遷移。
  */
 export async function setStatementLineStatus(
   id: string,
@@ -246,237 +256,276 @@ export async function setStatementLineStatus(
     .update({ status })
     .eq("id", id);
   if (error) throw new Error(error.message);
+  const { data: line } = await supabase.from("statement_lines").select("receipt_id").eq("id", id).maybeSingle();
+  if (line) await refreshStatementStatus(line.receipt_id as string);
+}
+
+// ---------------------------------------------------------------------------
+// 自動で仕訳にする
+// ---------------------------------------------------------------------------
+
+export type StatementAutoResult = {
+  /** 仕訳にして確認済にした行 */
+  confirmed: number;
+  /** 仕訳は作ったが、用途を利用者に聞く行（要確認ボックスに入れた） */
+  review: number;
+  /** ほかの明細書と同じ取引だったので除外した行（画面の写しの重なりなど） */
+  duplicates: number;
+  /** 仕訳を作らなかった行（同じ取引がもう帳簿にあるかもしれない・貸借が合わない など。理由は行に残す） */
+  held: number;
+  /** まだ処理していない行（多いときは分けて呼ぶ） */
+  remaining: number;
+  errors: string[];
+};
+
+/** 1回の処理で仕訳にする行の数（AIへの1回の依頼の上限と同じ） */
+const AUTO_BATCH = 50;
+
+type RawLine = { date_text?: string; auto_note?: string } & Record<string, unknown>;
+
+const identityOf = (l: { line_date: string | null; amount: number; balance_after: number | null; raw_data: unknown }): LineIdentity => ({
+  date: l.line_date,
+  amount: l.amount,
+  balance: l.balance_after,
+  dateText: (l.raw_data as RawLine | null)?.date_text ?? null,
+});
+
+/** 行の処理が全部済んだら、明細書を「処理済み（仕訳済）」にする。残りや確かめる行があれば「要確認」 */
+async function refreshStatementStatus(receiptId: string): Promise<void> {
+  const admin = createAdminSupabaseClient();
+  const { data } = await admin.from("statement_lines").select("line_date, amount, status").eq("receipt_id", receiptId);
+  const state = statementState(summarizeStatement((data ?? []) as SummaryLine[]));
+  if (state === "none") return;
+  await admin
+    .from("receipts")
+    .update({ status: state === "done" ? "journalized" : "reviewed" })
+    .eq("id", receiptId);
 }
 
 /**
- * 選択した明細行から一括で仕訳を作成する。
- * - 固定側（相手勘定）は明細種別から自動推定: bank→普通預金 / card→未払金 / other→現金
- * - 相手科目（費用・収益等）はGeminiが摘要から一括推定
- * - 生成仕訳は source='bank'・needs_review=true。receipt_id は付けず
- *   statement_lines.journal_entry_id でリンクする。
+ * 明細書の行を、人の確認なしで仕訳にする（1回に AUTO_BATCH 行まで。残りは remaining を見て続けて呼ぶ）。
+ *   1. ほかの明細書でもう仕訳にした同じ取引は、除外する（画面の写しを続けて撮ると、端の行が2枚に写る）
+ *   2. 通帳CSVと同じAIで仕訳を作り、自信があれば確認済にする。迷ったものは要確認で作り、用途を聞く
+ *   3. 作れなかった行は未仕訳のまま残し、理由を行に書く
+ * lineIds: 人が選んだ行だけを処理する。このときは「同じ取引がもうあるかも」でも、選ばれたとおり作る
  */
-export async function createJournalsFromStatementLines(
-  lineIds: string[]
-): Promise<{ success: number; failed: number; errors: string[] }> {
-  if (lineIds.length === 0) return { success: 0, failed: 0, errors: [] };
-  await assertRecordsAccess("statement_lines", lineIds);
+export async function processStatementLines(receiptId: string, lineIds?: string[]): Promise<StatementAutoResult> {
+  const clientId = await resolveClientIdForRecord("receipts", receiptId);
+  const db = await createServerSupabaseClient();
+  const {
+    data: { user },
+  } = await db.auth.getUser();
+  const { data: canWrite } = await db.rpc("can_write_client", { p_client_id: clientId });
+  if (!user || !canWrite) throw new Error("この会社の仕訳を登録する権限がありません");
   const admin = createAdminSupabaseClient();
+  const result: StatementAutoResult = { confirmed: 0, review: 0, duplicates: 0, held: 0, remaining: 0, errors: [] };
 
-  // 1. 対象行（pending のみ）取得
-  const { data: lineRows, error: linesError } = await admin
-    .from("statement_lines")
-    .select("*")
-    .in("id", lineIds)
-    .eq("status", "pending");
-  if (linesError) throw new Error(linesError.message);
-  const lines = (lineRows ?? []).map((r) => rowToStatementLine(r as DbRow));
-  if (lines.length === 0) {
-    return { success: 0, failed: 0, errors: ["仕訳化できる明細がありません"] };
-  }
+  const { data: receipt } = await admin.from("receipts").select("ocr_result, original_filename").eq("id", receiptId).single();
+  const subtype = (receipt?.ocr_result as OcrResult | null)?.statement_subtype;
+  const kind: "bank" | "card" = subtype === "card" ? "card" : "bank";
 
-  const clientId = lines[0].client_id;
-
-  // 2. 明細書ごとの種別(subtype)を取得（固定側科目の決定に使用）
-  const receiptIds = Array.from(new Set(lines.map((l) => l.receipt_id)));
-  const { data: receiptRows } = await admin
-    .from("receipts")
-    .select("id, ocr_result")
-    .in("id", receiptIds);
-  const subtypeByReceipt = new Map<string, "bank" | "card" | "other">();
-  for (const r of receiptRows ?? []) {
-    const ocr = (r as DbRow).ocr_result as OcrResult | null;
-    const st = ocr?.statement_subtype;
-    subtypeByReceipt.set(
-      (r as DbRow).id as string,
-      st === "bank" || st === "card" ? st : "other"
-    );
-  }
-
-  // 3. 勘定科目一覧
-  const { data: accounts } = await admin
-    .from("accounts")
-    .select("id, code, name, account_categories(type, name)")
-    .or(`client_id.eq.${clientId},client_id.is.null`)
-    .eq("is_active", true)
-    .order("code");
-  const accountList = (accounts ?? [])
-    .map(
-      (a: DbRow) =>
-        `${a.code} ${a.name} (${(a.account_categories as DbRow)?.name ?? ""})`
-    )
-    .join("\n");
-  const accountByName = new Map<string, string>(
-    (accounts ?? []).map((a: DbRow) => [a.name as string, a.id as string])
-  );
-
-  // 固定側科目名 → 種別から決定
-  const fixedAccountName = (subtype: "bank" | "card" | "other"): string =>
-    subtype === "bank" ? "普通預金" : subtype === "card" ? "未払金" : "現金";
-
-  // 4. Geminiで相手科目を一括推定
-  const linePrompts = lines
-    .map((l, i) => {
-      const subtype = subtypeByReceipt.get(l.receipt_id) ?? "other";
-      const fixed = fixedAccountName(subtype);
-      const isDeposit = l.direction === "deposit";
-      return `#${i} [種別:${subtype} 固定側:${fixed}] 日付:${l.line_date ?? "不明"} / 摘要:${l.description} / 取引先:${l.counterparty ?? "不明"} / 金額:${Math.abs(l.amount)}円 / ${isDeposit ? "入金" : "出金"}`;
-    })
-    .join("\n");
-
-  const prompt = `あなたは日本の会計仕訳の専門家です。以下の明細書の各行について、相手科目（固定側の反対側に来る勘定科目）を1つずつ推定してください。
-
-## 固定側のルール
-- 種別 bank（銀行明細）: 固定側=普通預金。入金→普通預金が借方、出金→普通預金が貸方。
-- 種別 card（クレカ明細）: 固定側=未払金。利用(出金)→未払金が貸方・相手科目(費用)が借方。返金(入金)→未払金が借方。
-- 種別 other: 固定側=現金。
-あなたは「相手科目」のみ推定すればよい（固定側は上記で確定）。
-
-## 相手科目の推定ヒント
-- 給与・賞与→給料手当 / 家賃→地代家賃 / 通信・電話→通信費 / 電気ガス水道→水道光熱費
-- 振込・送金→相手先から推定 / ATM引出→現金 / 利息→受取利息 / 手数料→支払手数料
-- 税金→租税公課 / 売上入金→売上高 or 売掛金 / 仕入→仕入高 or 買掛金
-
-## 利用可能な勘定科目（この中の name を必ず使うこと）
-${accountList}
-
-## 明細行
-${linePrompts}
-
-各行について以下のJSON配列で回答してください（順序・件数は明細行と一致させる）:
-{"results":[{"index":行番号,"counter_account_name":"相手科目名","tax_category":null,"tax_rate":null,"confidence":0.0-1.0}]}
-
-JSONのみ返してください。`;
-
-  const model = getGeminiModel("text");
-  const aiResult = await callGemini(() => model.generateContent(prompt));
-  const aiText = aiResult.response.text();
-  const aiMatch = aiText.match(/\{[\s\S]*\}/);
-  if (!aiMatch) throw new Error("相手科目の推定に失敗しました");
-  const aiParsed = JSON.parse(aiMatch[0]) as {
-    results?: Array<{
-      index: number;
-      counter_account_name: string;
-      tax_category?: string | null;
-      tax_rate?: number | null;
-      confidence?: number;
-    }>;
+  type Row = {
+    id: string;
+    line_date: string | null;
+    description: string;
+    counterparty: string | null;
+    amount: number;
+    direction: "deposit" | "withdrawal";
+    balance_after: number | null;
+    raw_data: unknown;
   };
-  const suggestionByIndex = new Map(
-    (aiParsed.results ?? []).map((r) => [r.index, r])
-  );
+  let q = admin
+    .from("statement_lines")
+    .select("id, line_date, description, counterparty, amount, direction, balance_after, raw_data")
+    .eq("receipt_id", receiptId)
+    .eq("status", "pending")
+    .order("sort_order", { ascending: true });
+  if (lineIds) q = q.in("id", lineIds);
+  const { data: rowsRaw, error } = await q;
+  if (error) throw new Error(error.message);
+  // 前に「作らなかった」行は、人が選んだときだけもう一度処理する
+  const all = ((rowsRaw ?? []) as Row[]).filter((r) => lineIds || !(r.raw_data as RawLine | null)?.auto_note);
+  if (all.length === 0) {
+    await refreshStatementStatus(receiptId);
+    return result;
+  }
+  const lines = all.slice(0, AUTO_BATCH);
+  result.remaining = all.length - lines.length;
 
-  // 5. 行ごとに仕訳作成
-  let success = 0;
-  let failed = 0;
-  const errors: string[] = [];
+  const hold = async (line: Row, note: string) => {
+    result.held++;
+    await admin
+      .from("statement_lines")
+      .update({ raw_data: { ...((line.raw_data as RawLine | null) ?? {}), auto_note: note } as unknown as Json })
+      .eq("id", line.id);
+  };
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    try {
-      const subtype = subtypeByReceipt.get(line.receipt_id) ?? "other";
-      const fixedName = fixedAccountName(subtype);
-      const fixedId = accountByName.get(fixedName);
-      if (!fixedId) {
-        throw new Error(
-          `固定側の勘定科目「${fixedName}」が見つかりません。勘定科目管理で追加してください。`
-        );
-      }
-
-      const sugg = suggestionByIndex.get(i);
-      const counterName = sugg?.counter_account_name;
-      if (!counterName) {
-        throw new Error("相手科目を推定できませんでした");
-      }
-      const counterId = accountByName.get(counterName);
-      if (!counterId) {
-        throw new Error(`勘定科目「${counterName}」が見つかりません`);
-      }
-
-      const absAmount = Math.abs(line.amount);
-      const isDeposit = line.direction === "deposit";
-
-      // 借方/貸方の決定
-      // bank: 入金→借方=普通預金, 貸方=相手 / 出金→借方=相手, 貸方=普通預金
-      // card: 出金(利用)→借方=相手, 貸方=未払金 / 入金(返金)→借方=未払金, 貸方=相手
-      // other(現金)も bank と同じ向き
-      const fixedOnDebit =
-        subtype === "card" ? !isDeposit /* 利用は未払金が貸方なので相手が借方→fixedは貸方 */ : isDeposit;
-      // fixedOnDebit=true: 固定側が借方
-      const debitId = fixedOnDebit ? fixedId : counterId;
-      const creditId = fixedOnDebit ? counterId : fixedId;
-
-      const description =
-        line.description ||
-        (line.counterparty ?? "") ||
-        (subtype === "card" ? "カード利用" : "口座取引");
-
-      // 仕訳ヘッダ
-      const { data: entry, error: entryErr } = await admin
-        .from("journal_entries")
-        .insert({
-          client_id: clientId,
-          entry_date: line.line_date ?? new Date().toISOString().slice(0, 10),
-          description,
-          status: "draft",
-          source: "bank",
-          created_by: clientId,
-          needs_review: true,
-        })
-        .select("id")
-        .single();
-      if (entryErr || !entry) {
-        throw new Error(`仕訳作成エラー: ${entryErr?.message ?? "不明"}`);
-      }
-
-      // 仕訳明細（2行: 借方/貸方）
-      const { error: jlErr } = await admin.from("journal_entry_lines").insert([
-        {
-          journal_entry_id: entry.id,
-          account_id: debitId,
-          debit_amount: absAmount,
-          credit_amount: 0,
-          tax_category: sanitizeTaxCategory(sugg?.tax_category),
-          tax_rate: sugg?.tax_rate ?? null,
-          sort_order: 0,
-        },
-        {
-          journal_entry_id: entry.id,
-          account_id: creditId,
-          debit_amount: 0,
-          credit_amount: absAmount,
-          tax_category: null,
-          tax_rate: null,
-          sort_order: 1,
-        },
-      ]);
-      if (jlErr) {
-        // 失敗したヘッダは掃除
-        await admin.from("journal_entries").delete().eq("id", entry.id);
-        throw new Error(`仕訳明細作成エラー: ${jlErr.message}`);
-      }
-      // 科目と摘要から税区分を補う・直す
-      await classifyEntryLines(admin, [entry.id]).catch((e) => console.error("[statement-lines] 税区分の判別に失敗:", e));
-
-      // 明細行を仕訳化済みに更新
+  // ---- 1. ほかの明細書の行とくらべる ----
+  const dates = [...new Set(lines.map((l) => l.line_date).filter((d): d is string => !!d))];
+  type Other = { id: string; receipt_id: string; line_date: string | null; amount: number; balance_after: number | null; raw_data: unknown; journal_entry_id: string | null };
+  const { data: othersRaw } = dates.length
+    ? await admin
+        .from("statement_lines")
+        .select("id, receipt_id, line_date, amount, balance_after, raw_data, journal_entry_id")
+        .eq("client_id", clientId)
+        .eq("status", "journalized")
+        .in("line_date", dates)
+    : { data: [] };
+  const others = (othersRaw ?? []) as Other[];
+  const todo: Row[] = [];
+  const notDuplicateOf = new Map<number, Set<string>>();
+  for (const line of lines) {
+    if (!line.line_date || !line.amount) {
+      await hold(line, !line.line_date ? "日付が読み取れませんでした" : "金額が読み取れませんでした");
+      continue;
+    }
+    const cmp = others.map((o) => ({ o, c: compareLines(identityOf(line), identityOf(o)) }));
+    const same = cmp.find((x) => x.c === "same" && x.o.receipt_id !== receiptId);
+    if (same) {
       await admin
         .from("statement_lines")
-        .update({
-          journal_entry_id: entry.id,
-          status: "journalized",
-          suggested_account_id: counterId,
-        })
+        .update({ status: "ignored", raw_data: { ...((line.raw_data as RawLine | null) ?? {}), auto_note: "ほかの明細書と同じ取引のため除外しました", duplicate_of: same.o.id } as unknown as Json })
         .eq("id", line.id);
+      result.duplicates++;
+      continue;
+    }
+    // 同じ日・同じ金額でも別の取引だと分かっている仕訳は、「もう入力済み」に数えない
+    const different = cmp.filter((x) => x.c === "different" && x.o.amount === line.amount && x.o.journal_entry_id).map((x) => x.o.journal_entry_id as string);
+    if (different.length) notDuplicateOf.set(todo.length, new Set(different));
+    todo.push(line);
+  }
 
-      success++;
-    } catch (e) {
-      failed++;
-      errors.push(
-        `${line.description?.slice(0, 16) || line.id.slice(0, 8)}: ${
-          e instanceof Error ? e.message : "不明なエラー"
-        }`
-      );
+  // ---- 2. AIで仕訳を作る ----
+  if (todo.length > 0) {
+    const table = statementLinesToTable(
+      todo.map((l) => ({ date: l.line_date, description: l.description, counterparty: l.counterparty, amount: l.amount, direction: l.direction, balanceAfter: l.balance_after }))
+    );
+    const { suggestions } = await analyzeBankCsv(clientId, table.header, table.rows, { kind, notDuplicateOf });
+    const byRow = new Map(suggestions.map((s) => [s.rowIdx, s]));
+
+    // カードの明細は、登録しているカードが1枚ならカード取引の画面にも載せる（何枚もあるとどれか決められない）
+    let cardAccountId: string | null = null;
+    if (kind === "card") {
+      const { data: cards } = await admin.from("card_accounts").select("id").eq("client_id", clientId).eq("is_active", true).limit(2);
+      if (cards?.length === 1) cardAccountId = cards[0].id as string;
+    }
+
+    const vouchers: JournalImportVoucher[] = [];
+    const meta: { line: Row; review: boolean }[] = [];
+    for (const [i, line] of todo.entries()) {
+      const s = byRow.get(i);
+      if (!s) {
+        await hold(line, "AIが仕訳を作れませんでした");
+        continue;
+      }
+      // 金額と向きは明細のものが正。AIが取り違えていたら作らない
+      if (s.amount !== Math.abs(line.amount) || (s.direction === "in") !== (line.direction === "deposit")) {
+        await hold(line, "AIの仕訳が明細の金額と合いませんでした");
+        continue;
+      }
+      const decision = decideStatementRow(s, Boolean(lineIds));
+      if (decision === "hold") {
+        await hold(line, s.problem ?? `同じ日・同じ金額の仕訳がもうあります（${s.alreadyBooked?.description || "摘要なし"}）。別の取引なら、この行を選んで仕訳にしてください`);
+        continue;
+      }
+      // 電子マネー・証券などの明細は、固定側（普通預金）が合っているか分からないので確かめてもらう
+      const review = decision === "review" || (subtype !== "bank" && subtype !== "card");
+      vouchers.push({
+        date: line.line_date as string,
+        // 摘要は明細に書いてあるとおりに残す（AIの言い換えだと、通帳とくらべられない）
+        description: line.description || s.memo,
+        lines: s.lines.map((l) => ({ accountCode: l.accountCode, debit: l.debit, credit: l.credit, taxCategory: l.taxCategory, subAccountId: l.subAccountId })),
+        sourceRows: [i + 1],
+        statementLineId: line.id,
+        cardUse: kind === "card" ? { amount: s.amount, direction: s.direction, description: line.description } : null,
+        needsReview: review,
+      });
+      meta.push({ line, review });
+    }
+
+    if (vouchers.length > 0) {
+      const res = await importJournalEntries(clientId, vouchers, { source: kind, cardAccountId, auto: true });
+      const idOf = new Map(res.entries.map((e) => [e.index, e.id]));
+      for (const [i, m] of meta.entries()) {
+        const entryId = idOf.get(i);
+        if (!entryId) {
+          await hold(m.line, res.errors.find((e) => e.row === vouchers[i].sourceRows?.[0])?.message ?? "仕訳を登録できませんでした");
+          continue;
+        }
+        if (!m.review) {
+          result.confirmed++;
+          continue;
+        }
+        result.review++;
+        const deposit = m.line.direction === "deposit";
+        const yen = `${Math.abs(m.line.amount).toLocaleString()}円`;
+        const question = `${(m.line.line_date as string).replace(/-/g, "/")} の「${m.line.description || "摘要なし"}」${yen} の${deposit ? "入金は、何のお金ですか？（例:「売上の入金」「社長が立て替えた分」）" : "出金は、何の支払いですか？（例:「外注費」「社長への返済」）"}`;
+        const { error: itemErr } = await db.from("ai_inbox_items").insert({
+          client_id: clientId,
+          kind: "statement",
+          reason: "low_confidence",
+          title: deposit ? "入金の内容" : "出金の内容",
+          question,
+          options: (deposit ? ["売上の入金です", "社長が入れたお金です"] : ["外注費です", "社長への支払いです"]) as unknown as Json,
+          messages: [{ role: "ai", text: question, at: new Date().toISOString() }] as unknown as Json,
+          receipt_id: receiptId,
+          journal_entry_id: entryId,
+          file_name: receipt?.original_filename ?? null,
+          created_by: user.id,
+        });
+        if (itemErr) console.error("[statement-lines] 要確認の登録に失敗:", itemErr.message);
+      }
+
+      // 通帳の入金は、未入金の請求書とぴったり合えば消し込む（仕訳入力の画面から登録したときと同じ）
+      const deposits = meta
+        .filter((m, i) => kind === "bank" && !m.review && m.line.direction === "deposit" && idOf.has(i))
+        .map((m) => ({ date: m.line.line_date as string, amount: m.line.amount, description: m.line.description }));
+      if (deposits.length > 0) await reconcileBankDeposits(clientId, deposits).catch((e) => console.error("[statement-lines] 入金消込に失敗:", e));
     }
   }
 
-  return { success, failed, errors };
+  await refreshStatementStatus(receiptId);
+  return result;
+}
+
+/** まとめて自動処理する対象: まだ処理していない明細書と、読み取りや仕訳づくりが途中で止まっている証憑 */
+export type AutoTargets = { statements: { id: string; name: string; hasLines: boolean }[]; receipts: { id: string; name: string }[] };
+
+export async function listAutoTargets(clientId: string): Promise<AutoTargets> {
+  await assertClientAccess(clientId);
+  const db = await createServerSupabaseClient();
+  type R = { id: string; status: string; document_type: string | null; original_filename: string | null; image_path: string; uploaded_at: string; ocr_result: OcrResult | null };
+  const receipts = await fetchAllRows<R>((f, t) =>
+    db
+      .from("receipts")
+      .select("id, status, document_type, original_filename, image_path, uploaded_at, ocr_result")
+      .eq("client_id", clientId)
+      .neq("status", "journalized")
+      .order("uploaded_at", { ascending: true })
+      .range(f, t) as unknown as PromiseLike<{ data: R[] | null; error: { message: string } | null }>
+  );
+  type L = { receipt_id: string; status: string; raw_data: unknown };
+  const lines = await fetchAllRows<L>((f, t) =>
+    db.from("statement_lines").select("receipt_id, status, raw_data").eq("client_id", clientId).order("id").range(f, t) as unknown as PromiseLike<{
+      data: L[] | null;
+      error: { message: string } | null;
+    }>
+  );
+  const withLines = new Set(lines.map((l) => l.receipt_id));
+  const waiting = new Set(lines.filter((l) => l.status === "pending" && !(l.raw_data as RawLine | null)?.auto_note).map((l) => l.receipt_id));
+  const readable = (r: R) => !r.image_path.startsWith("raqto://") && !r.image_path.startsWith("receipts/");
+  const name = (r: R) => r.original_filename ?? "名前のないファイル";
+  // いま読み取っている途中のものに手を出さない（10分たっても終わっていなければ止まっている）
+  const stuck = (r: R) => Date.now() - new Date(r.uploaded_at).getTime() > 10 * 60 * 1000;
+  const photos = new Set<string>();
+  return {
+    statements: receipts
+      .filter((r) => readable(r) && r.document_type === "statement" && (waiting.has(r.id) || (!withLines.has(r.id) && stuck(r))))
+      .map((r) => ({ id: r.id, name: name(r), hasLines: withLines.has(r.id) })),
+    receipts: receipts
+      .filter((r) => readable(r) && r.document_type !== "statement" && stuck(r) && (r.status === "uploaded" || r.status === "processing" || r.ocr_result?.journal_pending === true))
+      // 1枚の写真から分けた証憑は、写真ごとに1回
+      .filter((r) => !photos.has(r.image_path) && photos.add(r.image_path))
+      .map((r) => ({ id: r.id, name: name(r) })),
+  };
 }

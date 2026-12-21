@@ -20,6 +20,7 @@ import { getReceipts } from "@/actions/receipts";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
+import { statementTitle } from "@/lib/statement-lines";
 
 type StatusKey = "uploaded" | "processing" | "ocr_done" | "reviewed" | "journalized";
 
@@ -34,8 +35,8 @@ const statusLabels: Record<
   uploaded: { label: "アップロード済", variant: "muted", icon: Upload },
   processing: { label: "処理中", variant: "warning", icon: Loader2 },
   ocr_done: { label: "OCR完了", variant: "info", icon: ScanLine },
-  reviewed: { label: "確認済", variant: "accent", icon: ClipboardCheck },
-  journalized: { label: "仕訳済", variant: "success", icon: BookOpen },
+  reviewed: { label: "要確認", variant: "warning", icon: ClipboardCheck },
+  journalized: { label: "処理済み", variant: "success", icon: BookOpen },
 };
 
 const methodLabels: Record<string, string> = {
@@ -63,14 +64,16 @@ export default function PortalReceiptsPage() {
       if (!user?.clientId) return Promise.resolve(null);
       return getReceipts(user.clientId).then((rows) =>
         rows.map((r) => {
-          const ocr = r.ocr_result as { vendor?: string; amount?: number } | null;
+          const ocr = r.ocr_result as { vendor_name?: string; amount_total?: number; statement_subtype?: "bank" | "card" | "other"; statement_issuer?: string } | null;
+          const isStatement = r.document_type === "statement";
           return {
             id: r.id,
-            vendor: ocr?.vendor ?? "不明",
+            vendor: ocr?.vendor_name ?? (isStatement ? statementTitle(ocr?.statement_subtype, ocr?.statement_issuer) : "不明"),
             date: r.uploaded_at.slice(0, 10).replace(/-/g, "/"),
-            amount: ocr?.amount ?? 0,
-            method: methodLabels[r.payment_method ?? ""] ?? "不明",
-            status: r.status as StatusKey,
+            // 明細書は1つの金額にならないので、動いた金額の合計を出す
+            amount: r.statement ? r.statement.deposit + r.statement.withdrawal : ocr?.amount_total ?? 0,
+            method: r.statement ? `${r.statement.count}行` : methodLabels[r.payment_method ?? ""] ?? "未設定",
+            status: (r.needs_review && r.status === "journalized" ? "reviewed" : r.status) as StatusKey,
           };
         })
       );
@@ -84,7 +87,7 @@ export default function PortalReceiptsPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<FilterKey>("all");
 
-  const doneStatuses: StatusKey[] = ["reviewed", "journalized"];
+  const doneStatuses: StatusKey[] = ["journalized"];
 
   const filteredReceipts = displayReceipts.filter((r) => {
     if (activeFilter === "all") return true;

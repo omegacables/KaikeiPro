@@ -265,7 +265,9 @@ export function Sidebar() {
         // DB not available
       })
       .finally(() => setLoadingClients(false));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    // ログインした人が分かったら読み直す（最初の読み込みが空で終わっていても、「選択中の会社」が出るように）。
+    // 読めていればキャッシュから返るので、サーバーへの往復は増えない
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync URL clientId → selectedClientId
   // 開いた会社を覚えておく。マイアカウントなど会社を選ばない画面へ行って戻っても、別の会社に切り替わらないように

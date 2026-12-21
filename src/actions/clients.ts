@@ -153,6 +153,16 @@ export async function deleteClient(id: string) {
   if (error) throw new Error(error.message);
 }
 
+/**
+ * この顧問先を担当している事務所の名前（無ければ null）。
+ * 顧問先のユーザーは事務所の一覧を見られない（ほかの事務所の名前を見せないため）ので、自分の会社の担当だけを名前で返す。
+ */
+export async function getClientFirmName(clientId: string): Promise<string | null> {
+  await assertClientAccess(clientId);
+  const { data } = await createAdminSupabaseClient().from("clients").select("firms ( name )").eq("id", clientId).maybeSingle();
+  return (data as unknown as { firms: { name: string } | null } | null)?.firms?.name ?? null;
+}
+
 export async function assignClientToFirm(clientId: string, firmId: string | null) {
   return updateClient(clientId, { firm_id: firmId });
 }

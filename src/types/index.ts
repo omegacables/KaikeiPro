@@ -198,6 +198,12 @@ export interface OcrResult {
   journal_pending?: boolean;
   /** 飲食のレシートに印字された人数・客数（交際費の1人当たりの判定に使う） */
   guest_count?: number;
+  /** 手書きの書類（手書きの領収書など）。読みまちがいやすいので人に確かめてもらう */
+  handwritten?: boolean;
+  /** 写真に写っていると見えた枚数（seen）と、読み取れた件数（read）が違うとき */
+  count_check?: { seen: number; read: number };
+  /** 明細書の発行元（銀行名・カード会社名）。書いてあるときだけ */
+  statement_issuer?: string;
   /** 読み取りやすさ。unreadable は金額などが読めない、partly_unclear は一部がぼやけている */
   legibility?: "clear" | "partly_unclear" | "unreadable";
   /** 読み取りにくかった項目（例: ["金額", "日付"]） */
@@ -238,6 +244,8 @@ export interface StatementLine {
   suggested_account_id: string | null;
   sort_order: number;
   created_at: string;
+  /** 自動で仕訳にしなかった理由（同じ取引がもうある など）。無ければ null */
+  note: string | null;
 }
 
 // ===== AI仕訳提案 =====

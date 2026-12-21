@@ -1,22 +1,15 @@
 /**
  * AIの取込箱を、仕訳入力の画面の外（証憑管理）に置いたときの受け渡し。
  *
- * 通帳・カード明細・仕訳の表は、仕訳入力の画面の「仕訳の候補の表」で確かめて登録する。
- * 証憑管理の箱に入れたときは、読み取った表や候補をこのブラウザのタブの中に預け、
+ * 通帳・カード明細・仕訳の表（CSV・Excel）は、仕訳入力の画面の「仕訳の候補の表」で扱う。
+ * 証憑管理の箱に入れたときは、読み取った表をこのブラウザのタブの中に預け、
  * 仕訳入力の画面を開いたときに受け取って候補の表に出す（ファイルを入れ直さなくてよいように）。
  * 預け先は sessionStorage（このタブの中だけ・閉じれば消える）。使えないときは何もしない。
  */
 
 import type { InboxTable } from "@/components/ai-inbox/ai-inbox";
-import type { StatementSuggestion } from "@/actions/ai-inbox";
 
-export type InboxHandoff =
-  | { type: "table"; kind: "journal" | "bank" | "card"; fileName: string; table: InboxTable }
-  | {
-      type: "statement";
-      fileName: string;
-      result: { suggestions: StatementSuggestion[]; warnings: string[]; subtype: "bank" | "card" };
-    };
+export type InboxHandoff = { type: "table"; kind: "journal" | "bank" | "card"; fileName: string; table: InboxTable };
 
 const keyOf = (clientId: string) => `inbox-handoff:${clientId}`;
 
