@@ -12,8 +12,6 @@ import {
   RotateCcw,
   Banknote,
 } from "lucide-react";
-import { StatementDuplicateNotice } from "@/components/journal/statement-duplicate-notice";
-import type { StatementDuplicate } from "@/lib/statement-duplicates";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { AmountInput } from "@/components/ui/amount-input";
 import { Button } from "@/components/ui/button";
@@ -26,7 +24,6 @@ import {
   deletePayrollRecord,
   journalizePayroll,
   unjournalizePayroll,
-  findPayrollDuplicates,
 } from "@/actions/payroll";
 import type { PayrollRecord, EmployeeType } from "@/types/index";
 import { formatCurrency } from "@/lib/utils";
@@ -101,8 +98,6 @@ export default function PayrollPage({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // 作った仕訳と二重かもしれない、通帳の明細から作った仕訳
-  const [duplicates, setDuplicates] = useState<StatementDuplicate[]>([]);
 
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -127,14 +122,8 @@ export default function PayrollPage({
   }, [id, month]);
 
   useEffect(() => {
-    setDuplicates([]);
     fetchData();
   }, [fetchData]);
-
-  // 二重の確かめに失敗しても、仕訳は作れているので止めない
-  async function checkDuplicates(entryIds: string[]) {
-    setDuplicates(entryIds.length ? await findPayrollDuplicates(id, entryIds).catch(() => []) : []);
-  }
 
   function openCreate() {
     setEditingId(null);
@@ -237,8 +226,7 @@ export default function PayrollPage({
     setBusy(r.id);
     setError(null);
     try {
-      const entryId = await journalizePayroll(r.id);
-      await checkDuplicates([entryId]);
+      await journalizePayroll(r.id);
       await fetchData();
     } catch (e) {
       setError(e instanceof Error ? e.message : "仕訳化に失敗しました");
@@ -253,7 +241,6 @@ export default function PayrollPage({
     setBusy(r.id);
     try {
       await unjournalizePayroll(r.id);
-      setDuplicates([]);
       await fetchData();
     } catch (e) {
       setError(e instanceof Error ? e.message : "取り消しに失敗しました");
@@ -269,16 +256,14 @@ export default function PayrollPage({
     setBusy("all");
     setError(null);
     const errs: string[] = [];
-    const made: string[] = [];
     for (const r of pending) {
       try {
-        made.push(await journalizePayroll(r.id));
+        await journalizePayroll(r.id);
       } catch (e) {
         errs.push(`${r.employee_name}: ${e instanceof Error ? e.message : "失敗"}`);
       }
     }
     if (errs.length) setError(errs.join(" / "));
-    await checkDuplicates(made);
     await fetchData();
     setBusy(null);
   }
@@ -374,11 +359,6 @@ export default function PayrollPage({
           )}
         </CardHeader>
         <CardContent>
-          {duplicates.length > 0 && (
-            <div className="mb-4">
-              <StatementDuplicateNotice clientId={id} items={duplicates} />
-            </div>
-          )}
           {loading ? (
             <div className="flex items-center justify-center py-10 text-muted-foreground">
               <Loader2 className="size-5 animate-spin mr-2" />

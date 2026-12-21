@@ -6,7 +6,6 @@ import {
 } from "@/lib/supabase";
 import { assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
 import { classifyEntryLines } from "@/lib/tax-classify-db";
-import { loadStatementDuplicates, type StatementDuplicate } from "@/lib/statement-duplicates";
 import { getGeminiModel, callGemini, extractJson, INJECTION_GUARD } from "@/lib/gemini";
 import type { PayrollRecord, PayrollInput } from "@/types/index";
 
@@ -325,16 +324,6 @@ export async function journalizePayroll(id: string): Promise<string> {
   if (updErr) throw new Error(updErr.message);
 
   return entry.id as string;
-}
-
-/**
- * 給与から作った仕訳（journalizePayroll が返した id）が、通帳の明細から作った仕訳と二重になっていないか。
- * 通帳を先に取り込むと、給与の振込の行がもう「給料手当」の仕訳になっていることがある。
- */
-export async function findPayrollDuplicates(clientId: string, entryIds: string[]): Promise<StatementDuplicate[]> {
-  await assertClientAccess(clientId);
-  const db = await createServerSupabaseClient();
-  return loadStatementDuplicates(db, clientId, entryIds, { payroll: true });
 }
 
 /** 仕訳化を取り消す（生成済み仕訳を削除し pending に戻す） */

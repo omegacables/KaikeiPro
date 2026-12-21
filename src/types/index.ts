@@ -244,8 +244,6 @@ export interface StatementLine {
   suggested_account_id: string | null;
   sort_order: number;
   created_at: string;
-  /** 作った仕訳の用途を、まだ確かめていない（要確認ボックスで聞いている） */
-  needs_review: boolean;
   /** 自動で仕訳にしなかった理由（同じ取引がもうある など）。無ければ null */
   note: string | null;
 }
