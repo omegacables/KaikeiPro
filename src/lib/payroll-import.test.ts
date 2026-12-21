@@ -332,3 +332,44 @@ describe("段型（項目名の行のすぐ下に金額の行が並ぶ明細）"
     expect(parsePayrollGrid([["給与明細書（２０●●年××月分）"], ["基本給", "支給額合計"], ["200000", "200000"]]).records).toEqual([]);
   });
 });
+
+describe("社会保険料の調整", () => {
+  const slip = (adjust: string, total: string, net: string) => [
+    ["給与明細書（２０２５年１２月分）"],
+    ["氏名", "見本 花子"],
+    ["基本給", "支給額合計"],
+    ["150,000", "150,000"],
+    ["健康保険", "介護保険", "厚生年金", "雇用保険"],
+    ["7,400", "0", "13,700", "900"],
+    ["所得税", "住民税", "社会保険料調整"],
+    ["1,800", "4,400", adjust],
+    ["控除額合計"],
+    [total],
+    ["社会保険合計", "差引支給額"],
+    ["22,000", net],
+  ];
+  it("調整（マイナス）を社会保険料の合計とまちがえない。健康保険に含めて、合計は明細と同じになる", () => {
+    const [r] = parsePayrollGrid(slip("-470", "27,730", "122,270")).records;
+    expect(r).toMatchObject({ gross_salary: 150000, health_insurance: 6930, pension_insurance: 13700, employment_insurance: 900, income_tax: 1800, resident_tax: 4400, other_deduction: 0, net_pay: 122270 });
+    expect(r.warnings).toEqual(["社会保険料の調整 −470円 を健康保険に含めました"]);
+  });
+  it("追加で引く調整（プラス）", () => {
+    const [r] = parsePayrollGrid(slip("300", "28,500", "121,500")).records;
+    expect(r).toMatchObject({ health_insurance: 7700, net_pay: 121500, warnings: ["社会保険料の調整 +300円 を健康保険に含めました"] });
+  });
+  it("年末調整の還付は所得税の精算。所得税がマイナスになるときは知らせる", () => {
+    expect(classifyLabel("年末調整還付")).toBe("income_tax");
+    expect(classifyLabel("調整手当")).toBe("earning");
+    const [r] = parsePayrollGrid([
+      ["氏名", "見本 花子"],
+      ["基本給", "支給額合計"],
+      ["150,000", "150,000"],
+      ["健康保険", "厚生年金", "所得税", "年末調整", "控除額合計"],
+      ["7,400", "13,700", "1,800", "-9,000", "13,900"],
+      ["差引支給額"],
+      ["136,100"],
+    ]).records;
+    expect(r).toMatchObject({ income_tax: -7200, net_pay: 136100 });
+    expect(r.warnings.some((w) => w.includes("所得税がマイナス"))).toBe(true);
+  });
+});

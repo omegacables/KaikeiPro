@@ -51,6 +51,7 @@ type Field =
   | "pension"
   | "employment"
   | "social_lump"
+  | "social_adjust"
   | "other_deduction"
   | "deduction_total"
   | "net"
@@ -78,11 +79,14 @@ export function classifyLabel(raw: string): Field | null {
   if (/対象(年)?月|支給月|給与月|^年月$|計算月|支給対象/.test(s)) return "month";
   if (/支給日|支払日|支給年月日|支払年月日/.test(s)) return "pay_date";
   if (/役職|雇用区分|雇用形態|^区分$/.test(s)) return "role";
-  if (/所得税/.test(s)) return "income_tax";
+  // 年末調整の還付・徴収は、所得税の精算（「調整」の文字で手当と取り違えない）
+  if (/所得税|年末調整|年調/.test(s)) return "income_tax";
   if (/住民税|市民税|県民税|都民税|特別徴収/.test(s)) return "resident_tax";
   if (/雇用保険/.test(s)) return "employment";
   if (/厚生年金|年金保険/.test(s)) return "pension";
   if (/健康保険|健保|介護保険/.test(s)) return "health";
+  // 「社会保険料調整」は前の月までの保険料の差額（マイナスもある）。社会保険料の合計ではない
+  if (/(社会保険|社保).*(調整|精算|差額|過不足|還付)/.test(s)) return "social_adjust";
   if (/社会保険|社保/.test(s)) return "social_lump";
   // 金額でない列（時間・日数・単価・番号など）。「時間外手当」は手当なので除かない
   if (/(時間|日数|回数|単価|時給|日給|番号|コード|所属|部門|部署)$|^No\.?$|^(社員|従業員)(番号|コード|No)/i.test(s)) return "ignore";
@@ -180,6 +184,7 @@ type Acc = {
   pension: number;
   employment: number;
   social_lump: number;
+  social_adjust: number;
   other_deduction: number;
   deduction_total: number | null;
   net: number | null;
@@ -201,6 +206,7 @@ const emptyAcc = (): Acc => ({
   pension: 0,
   employment: 0,
   social_lump: 0,
+  social_adjust: 0,
   other_deduction: 0,
   deduction_total: null,
   net: null,
@@ -227,6 +233,7 @@ function addAmount(acc: Acc, field: Field, amount: number) {
     case "pension":
     case "employment":
     case "social_lump":
+    case "social_adjust":
     case "other_deduction":
       acc[field] += amount;
       break;
@@ -254,10 +261,17 @@ function finalize(acc: Acc, fallbackMonth: string | null): PayrollDraft | null {
   let health = acc.health;
   // 内訳（健康保険・厚生年金・雇用保険）が別にあり、「社会保険合計」がその合計なら、足さない（二重になる）
   const socialParts = acc.health + acc.pension;
-  const lumpIsTotal = acc.social_lump > 0 && (acc.social_lump === socialParts || acc.social_lump === socialParts + acc.employment);
+  const lumpIsTotal =
+    acc.social_lump > 0 &&
+    [socialParts, socialParts + acc.employment].some((n) => acc.social_lump === n || acc.social_lump === n + acc.social_adjust);
   if (acc.social_lump && !lumpIsTotal) {
     health += acc.social_lump;
     warnings.push(`「社会保険料」の内訳（健康保険・厚生年金）が無いため、${yen(acc.social_lump)}を健康保険の欄に入れました。内訳が分かれば直してください`);
+  }
+  if (acc.social_adjust) {
+    // 給与台帳に調整の欄は無いので、健康保険に含める（控除の合計は明細と同じになる）
+    health += acc.social_adjust;
+    warnings.push(`社会保険料の調整 ${acc.social_adjust > 0 ? "+" : "−"}${yen(Math.abs(acc.social_adjust))} を健康保険に含めました`);
   }
   let other = acc.other_deduction;
   const known = acc.income_tax + acc.resident_tax + health + acc.pension + acc.employment + other;
@@ -274,6 +288,9 @@ function finalize(acc: Acc, fallbackMonth: string | null): PayrollDraft | null {
   const net = gross - deductions;
   if (acc.net != null && acc.net !== net) {
     warnings.push(`差引支給額がファイルでは ${yen(acc.net)}、計算では ${yen(net)} です`);
+  }
+  for (const [label, n] of [["健康保険", health], ["所得税", acc.income_tax], ["その他控除", other]] as const) {
+    if (n < 0) warnings.push(`${label}がマイナス（${yen(n)}）のため、このままでは登録できません。税理士に扱いを確かめてください`);
   }
   if (acc.unknown.length) {
     warnings.push(`見分けられない項目を数えていません: ${[...new Set(acc.unknown)].join("、")}`);
