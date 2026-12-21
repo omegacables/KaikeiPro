@@ -2,50 +2,59 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { FilePlus2, Loader2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, FilePlus2, Loader2 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { buttonVariants } from "@/components/ui/button";
 import { getMonthlyIncome, type MonthlyIncome } from "@/actions/monthly-income";
-import { niceTicks, type MonthIncome } from "@/lib/monthly-income";
+import { INCOME_SPANS, lastMonths, niceTicks, rangeLabel, shiftMonth, type IncomeSpan, type MonthIncome } from "@/lib/monthly-income";
 import { cn, formatCurrency } from "@/lib/utils";
 
 /**
- * 今月の収支（収入・支出・差引）と、今月までの6か月の棒グラフ。
- * グラフの月を押すと、左の数字がその月に変わる。
+ * 今月の収支（収入・支出・差引）と、月ごとの棒グラフ（6か月・12か月）。
+ * グラフの月を押すと、左の数字がその月に変わる。矢印で、仕訳のある一番古い月までさかのぼれる。
  */
 export function IncomeSummary({ clientId, clients, onSelectClient }: { clientId: string; clients: { id: string; name: string }[]; onSelectClient: (id: string) => void }) {
-  const [data, setData] = useState<MonthlyIncome | null>(null);
+  // 期間を動かしている間は前のグラフを残す。会社を変えたときは、前の会社の数字を見せない
+  const [loaded, setLoaded] = useState<{ client: string; data: MonthlyIncome } | null>(null);
+  const [span, setSpan] = useState<IncomeSpan>(6);
+  const [moved, setMoved] = useState<{ client: string; end: string } | null>(null);
+  const end = moved?.client === clientId ? moved.end : null;
+  const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
 
   useEffect(() => {
     if (!clientId) return;
     let alive = true;
-    setData(null);
+    setBusy(true);
     setFailed(false);
-    setPicked(null);
-    getMonthlyIncome(clientId)
-      .then((d) => alive && setData(d))
-      .catch(() => alive && setFailed(true));
+    getMonthlyIncome(clientId, span, end)
+      .then((data) => alive && setLoaded({ client: clientId, data }))
+      .catch(() => alive && setFailed(true))
+      .finally(() => alive && setBusy(false));
     return () => {
       alive = false;
     };
-  }, [clientId]);
+  }, [clientId, span, end]);
 
+  const data = loaded?.client === clientId ? loaded.data : null;
   const months = data?.months ?? [];
-  const thisMonth = months[months.length - 1];
-  const shown = months.find((m) => m.month === picked) ?? thisMonth;
-  const balance = shown ? shown.income - shown.expense : 0;
   // 今月の仕訳がまだ無いときに見てもらう、仕訳のある最新の月
   const latest = [...months].reverse().find((m) => m.entries > 0);
+  // 選んだ月が期間の外なら、今月。今月も外なら、期間の中で仕訳のある最新の月
+  const shown = months.find((m) => m.month === picked) ?? months.find((m) => m.month === data?.thisMonth) ?? latest ?? months[months.length - 1];
+  const isThisMonth = shown?.month === data?.thisMonth;
+  const balance = shown ? shown.income - shown.expense : 0;
+
+  const moveTo = (month: string) => setMoved(data && month < data.thisMonth ? { client: clientId, end: month } : null);
 
   return (
     <Card className="p-5 sm:p-6 max-w-6xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <h2 className="text-lg font-bold text-foreground">
-            {!shown || shown === thisMonth ? "今月の収支" : `${shown.month.slice(0, 4)}年${shown.label}の収支`}
-            {shown && shown === thisMonth && <span className="ml-1.5 text-sm font-normal text-muted-foreground">{shown.label}</span>}
+            {!shown || isThisMonth ? "今月の収支" : `${shown.month.slice(0, 4)}年${shown.label}の収支`}
+            {shown && isThisMonth && <span className="ml-1.5 text-sm font-normal text-muted-foreground">{shown.label}</span>}
           </h2>
           {clients.length > 1 && (
             <select
@@ -88,13 +97,22 @@ export function IncomeSummary({ clientId, clients, onSelectClient }: { clientId:
 
             {shown.entries === 0 && (
               <p className="mt-3 text-sm text-foreground">
-                {shown === thisMonth ? "今月" : shown.label}の仕訳はまだありません。
+                {isThisMonth ? "今月" : `${shown.month.slice(0, 4)}年${shown.label}`}の仕訳はまだありません。
                 {latest && latest !== shown ? (
                   <button onClick={() => setPicked(latest.month)} className="ml-1 font-bold text-primary underline underline-offset-2">
                     {latest.label}の収支を見る
                   </button>
                 ) : data.latestBefore ? (
-                  <span className="ml-1">最後の仕訳は{data.latestBefore.replace(/-/g, "/")}です。</span>
+                  <button
+                    onClick={() => {
+                      const month = data.latestBefore!.slice(0, 7);
+                      setPicked(month);
+                      moveTo(month);
+                    }}
+                    className="ml-1 font-bold text-primary underline underline-offset-2"
+                  >
+                    最後に仕訳のある{data.latestBefore.slice(0, 4)}年{Number(data.latestBefore.slice(5, 7))}月を見る
+                  </button>
                 ) : null}
               </p>
             )}
@@ -110,7 +128,12 @@ export function IncomeSummary({ clientId, clients, onSelectClient }: { clientId:
               月ごとの内訳を詳しく見る
             </Link>
           </div>
-          <IncomeChart months={months} selected={shown.month} onSelect={setPicked} />
+          <div className="min-w-0">
+            <PeriodBar data={data} span={span} end={end ?? data.thisMonth} onSpan={setSpan} onMove={moveTo} />
+            <div className={cn("transition-opacity motion-reduce:transition-none", busy && "opacity-50")} aria-busy={busy}>
+              <IncomeChart months={months} selected={shown.month} onSelect={setPicked} />
+            </div>
+          </div>
         </div>
       )}
     </Card>
@@ -125,6 +148,47 @@ function Figure({ color, label, value }: { color: string; label: string; value: 
         {label}
       </p>
       <p className="text-2xl font-bold tabular-nums text-foreground">{formatCurrency(value)}</p>
+    </div>
+  );
+}
+
+/** 見る期間。6か月・12か月の切り替えと、前後への移動 */
+function PeriodBar({ data, span, end, onSpan, onMove }: { data: MonthlyIncome; span: IncomeSpan; end: string; onSpan: (s: IncomeSpan) => void; onMove: (end: string) => void }) {
+  const range = lastMonths(`${end}-01`, span);
+  const canBack = data.firstMonth !== null && range[0] > data.firstMonth;
+  const isNow = end >= data.thisMonth;
+  const arrow = "flex size-9 items-center justify-center rounded-md border border-border bg-background text-foreground hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-background";
+  return (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => onMove(shiftMonth(end, -span))} disabled={!canBack} aria-label={`前の${span}か月`} title={`前の${span}か月`} className={arrow}>
+          <ChevronLeft className="size-5" />
+        </button>
+        <span className="min-w-36 text-center text-sm font-bold tabular-nums text-foreground" aria-live="polite">
+          {rangeLabel(range)}
+        </span>
+        <button type="button" onClick={() => onMove(shiftMonth(end, span))} disabled={isNow} aria-label={`次の${span}か月`} title={`次の${span}か月`} className={arrow}>
+          <ChevronRight className="size-5" />
+        </button>
+        {!isNow && (
+          <button type="button" onClick={() => onMove(data.thisMonth)} className="h-9 px-1 text-sm font-bold text-primary underline underline-offset-2">
+            今月へ戻る
+          </button>
+        )}
+      </div>
+      <div role="group" aria-label="表示する期間" className="flex rounded-md border border-border bg-background p-0.5">
+        {INCOME_SPANS.map((s) => (
+          <button
+            key={s}
+            type="button"
+            aria-pressed={s === span}
+            onClick={() => onSpan(s)}
+            className={cn("h-8 rounded px-3 text-sm", s === span ? "bg-muted font-bold text-foreground" : "text-muted-foreground hover:text-foreground")}
+          >
+            {s}か月
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -176,7 +240,7 @@ function IncomeChart({ months, selected, onSelect }: { months: MonthIncome[]; se
                   onFocus={() => setHover(m.month)}
                   onBlur={() => setHover(null)}
                   aria-pressed={m.month === selected}
-                  aria-label={`${m.label} 収入 ${formatCurrency(m.income)} 支出 ${formatCurrency(m.expense)}`}
+                  aria-label={`${m.month.slice(0, 4)}年${m.label} 収入 ${formatCurrency(m.income)} 支出 ${formatCurrency(m.expense)}`}
                   className={cn("flex h-full cursor-pointer items-end justify-center gap-0.5 rounded-t-md", m.month === selected ? "bg-muted/40" : "hover:bg-muted/25")}
                 >
                   <span className="w-[26%] max-w-6 rounded-t" style={{ height: `${pct(m.income)}%`, background: "var(--color-chart-income)" }} />
@@ -187,7 +251,7 @@ function IncomeChart({ months, selected, onSelect }: { months: MonthIncome[]; se
             {tip && (
               <div
                 className="pointer-events-none absolute top-0 z-10 whitespace-nowrap rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground shadow-lg"
-                style={{ left: `${((tipAt + 0.5) / months.length) * 100}%`, transform: tipAt < 2 ? "translateX(0)" : tipAt > months.length - 3 ? "translateX(-100%)" : "translateX(-50%)" }}
+                style={{ left: `${((tipAt + 0.5) / months.length) * 100}%`, transform: tipAt < months.length / 3 ? "translateX(0)" : tipAt >= (months.length * 2) / 3 ? "translateX(-100%)" : "translateX(-50%)" }}
               >
                 <p className="mb-1 font-bold">
                   {tip.month.slice(0, 4)}年{tip.label}
@@ -199,9 +263,12 @@ function IncomeChart({ months, selected, onSelect }: { months: MonthIncome[]; se
             )}
           </div>
           <div className="mt-1.5 grid text-center text-sm text-muted-foreground" style={{ gridTemplateColumns: `repeat(${months.length}, minmax(0, 1fr))` }}>
-            {months.map((m) => (
-              <span key={m.month} className={cn(m.month === selected && "font-bold text-foreground")}>
-                {m.label}
+            {months.map((m, i) => (
+              <span key={m.month} className={cn("min-w-0 whitespace-nowrap", months.length > 6 && "text-xs lg:text-sm", m.month === selected && "font-bold text-foreground")}>
+                {Number(m.month.slice(5))}
+                <span className={cn(months.length > 6 && "hidden lg:inline")}>月</span>
+                {/* 年は、並びの先頭と1月の下にだけ出す */}
+                {(i === 0 || m.month.endsWith("-01")) && <span className="block text-xs font-normal text-muted-foreground">{m.month.slice(0, 4)}年</span>}
               </span>
             ))}
           </div>

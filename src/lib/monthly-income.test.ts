@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { lastMonths, monthlyIncome, niceTicks } from "./monthly-income";
+import { lastMonths, monthlyIncome, niceTicks, rangeLabel, shiftMonth } from "./monthly-income";
 
 const l = (entryId: string, date: string, type: string, debit: number, credit: number, needsReview = false) => ({ entryId, date, type, debit, credit, needsReview });
 
@@ -26,5 +26,17 @@ describe("今月の収支", () => {
     expect(niceTicks(11_440_300)).toEqual([0, 5_000_000, 10_000_000, 15_000_000]);
     expect(niceTicks(0)).toEqual([]);
     for (const n of [7, 999, 123_456, 98_765_432]) expect(niceTicks(n).at(-1)!).toBeGreaterThanOrEqual(n);
+  });
+});
+
+describe("さかのぼって見る期間", () => {
+  it("年をまたいで月をずらす", () => {
+    expect(shiftMonth("2026-12", -6)).toBe("2026-06");
+    expect(shiftMonth("2026-06", -6)).toBe("2025-12");
+    expect(shiftMonth("2025-11", 12)).toBe("2026-11");
+  });
+  it("期間の名前。年をまたぐときだけ、後ろにも年を付ける", () => {
+    expect(rangeLabel(lastMonths("2026-12-01", 6))).toBe("2026年7月〜12月");
+    expect(rangeLabel(lastMonths("2026-06-01", 12))).toBe("2025年7月〜2026年6月");
   });
 });

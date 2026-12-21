@@ -24,6 +24,24 @@ export function lastMonths(today: string, n: number): string[] {
   });
 }
 
+/** 一度に見せる月の数 */
+export const INCOME_SPANS = [6, 12] as const;
+export type IncomeSpan = (typeof INCOME_SPANS)[number];
+
+/** YYYY-MM を n か月ずらす */
+export function shiftMonth(month: string, n: number): string {
+  const [y, m] = month.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + n, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+/** 月の並びの期間。同じ年なら後ろの年は省く（2026年7月〜12月） */
+export function rangeLabel(months: string[]): string {
+  const [a, b] = [months[0], months[months.length - 1]];
+  const m = (s: string) => `${Number(s.slice(5))}月`;
+  return `${a.slice(0, 4)}年${m(a)}〜${a.slice(0, 4) === b.slice(0, 4) ? "" : `${b.slice(0, 4)}年`}${m(b)}`;
+}
+
 export type IncomeLine = { entryId: string; date: string; type: string; debit: number; credit: number; needsReview: boolean };
 
 export function monthlyIncome(months: string[], lines: IncomeLine[]): MonthIncome[] {
