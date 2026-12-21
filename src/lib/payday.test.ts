@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { paydayOf, paydayLabel, PAYDAY_END_OF_MONTH } from "./payday";
+import { paydayOf, paydayLabel, payrollEntryDate, PAYDAY_END_OF_MONTH } from "./payday";
 
 describe("paydayOf（支給日の算出）", () => {
   it("日にち指定はそのまま使う", () => {
@@ -41,5 +41,18 @@ describe("paydayLabel（表示名）", () => {
     expect(paydayLabel(25)).toBe("25日");
     expect(paydayLabel(PAYDAY_END_OF_MONTH)).toBe("末日");
     expect(paydayLabel(null)).toBe("未設定");
+  });
+});
+
+describe("payrollEntryDate（給与の仕訳の日付）", () => {
+  it("支給日があれば、そのまま使う", () => {
+    expect(payrollEntryDate({ pay_month: "2026-01-01", pay_date: "2026-01-23" }, 25)).toBe("2026-01-23");
+  });
+  it("支給日が無ければ、対象月の給料日", () => {
+    expect(payrollEntryDate({ pay_month: "2026-07-01", pay_date: null }, 25)).toBe("2026-07-25");
+    expect(payrollEntryDate({ pay_month: "2026-09-01", pay_date: null }, PAYDAY_END_OF_MONTH)).toBe("2026-09-30");
+  });
+  it("給料日も決まっていなければ、対象月の末日（作業した日にはしない）", () => {
+    expect(payrollEntryDate({ pay_month: "2026-02-01", pay_date: null }, null)).toBe("2026-02-28");
   });
 });

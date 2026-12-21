@@ -8,6 +8,8 @@ import { assertClientAccess, resolveClientIdForRecord } from "@/lib/authz";
 import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { loadStatementDuplicates, type StatementDuplicate } from "@/lib/statement-duplicates";
 import { getGeminiModel, callGemini, extractJson, INJECTION_GUARD } from "@/lib/gemini";
+import { payrollEntryDate } from "@/lib/payday";
+import type { ActionResult } from "@/actions/ai-inbox";
 import type { PayrollRecord, PayrollInput } from "@/types/index";
 
 type DbRow = Record<string, unknown>;
@@ -183,12 +185,46 @@ function findAccount(accounts: AccountLite[], keywords: string[]): string | null
 }
 
 /**
+ * 標準の科目に「役員報酬」は無いので、使える科目に無ければこの顧問先の科目として足す。
+ * 分類（費用）は「給料手当」と同じにする。
+ */
+async function addOfficerPayAccount(admin: ReturnType<typeof createAdminSupabaseClient>, clientId: string): Promise<string> {
+  const { data: rows, error } = await admin
+    .from("accounts")
+    .select("code, category_id, is_default")
+    .or(`client_id.eq.${clientId},is_default.eq.true`);
+  if (error) throw new Error(`「役員報酬」科目を追加できませんでした: ${error.message}`);
+  const salary = (rows ?? []).find((a) => a.code === "5200" && a.is_default);
+  if (!salary) throw new Error("「役員報酬」科目が見つかりません。勘定科目管理で追加してください。");
+  const used = new Set((rows ?? []).map((a) => a.code));
+  let code = 5240;
+  while (used.has(String(code))) code++;
+  const { data, error: insErr } = await admin
+    .from("accounts")
+    .insert({ client_id: clientId, category_id: salary.category_id, code: String(code), name: "役員報酬", is_default: false })
+    .select("id")
+    .single();
+  if (insErr) throw new Error(`「役員報酬」科目を追加できませんでした: ${insErr.message}`);
+  return data.id as string;
+}
+
+/** 給与を仕訳にする。本番では投げた例外の文が画面に届かないので、失敗の理由は値で返す */
+export async function journalizePayroll(id: string): Promise<ActionResult<string>> {
+  try {
+    return { ok: true, data: await createPayrollEntry(id) };
+  } catch (e) {
+    console.error("[payroll] 仕訳化に失敗:", e);
+    return { ok: false, error: e instanceof Error && e.message ? e.message : "仕訳化に失敗しました" };
+  }
+}
+
+/**
  * 給与レコードから給与仕訳を生成する。
  *   借方 給与手当/役員報酬 … 総支給額
  *   貸方 預り金 … 控除合計
  *   貸方 普通預金/現金/未払金 … 差引支給額
  */
-export async function journalizePayroll(id: string): Promise<string> {
+async function createPayrollEntry(id: string): Promise<string> {
   await resolveClientIdForRecord("payroll_records", id);
   const admin = createAdminSupabaseClient();
 
@@ -228,7 +264,7 @@ export async function journalizePayroll(id: string): Promise<string> {
   const salaryAccountId =
     rec.salary_account_id ??
     (rec.employee_type === "officer"
-      ? findAccount(accounts, ["役員報酬"])
+      ? (findAccount(accounts, ["役員報酬"]) ?? (await addOfficerPayAccount(admin, rec.client_id)))
       : findAccount(accounts, ["給与手当", "給料手当", "給料", "給与"]));
   const withholdingAccountId =
     rec.withholding_account_id ?? findAccount(accounts, ["預り金", "預かり金"]);
@@ -236,11 +272,7 @@ export async function journalizePayroll(id: string): Promise<string> {
     rec.payment_account_id ?? findAccount(accounts, ["普通預金", "当座預金", "現金"]);
 
   if (!salaryAccountId) {
-    throw new Error(
-      rec.employee_type === "officer"
-        ? "「役員報酬」科目が見つかりません。勘定科目に登録してください。"
-        : "「給与手当」科目が見つかりません。勘定科目に登録してください。"
-    );
+    throw new Error("「給与手当」科目が見つかりません。勘定科目に登録してください。");
   }
   if (!paymentAccountId) {
     throw new Error("支払元科目（普通預金/現金）が見つかりません。");
@@ -249,7 +281,10 @@ export async function journalizePayroll(id: string): Promise<string> {
     throw new Error("「預り金」科目が見つかりません。勘定科目に登録してください。");
   }
 
-  const entryDate = rec.pay_date ?? new Date().toISOString().split("T")[0];
+  // 支給日が明細に無ければ、会社の給料日。作業した日を入れると、過去の月の給与が違う月・違う年度に入る
+  const { data: client, error: clientErr } = await admin.from("clients").select("payday").eq("id", rec.client_id).single();
+  if (clientErr) throw new Error(`会社の給料日を読めませんでした: ${clientErr.message}`);
+  const entryDate = payrollEntryDate(rec, client.payday);
   const typeLabel = rec.employee_type === "officer" ? "役員報酬" : "給与";
 
   const { data: entry, error: entryError } = await admin

@@ -32,3 +32,8 @@ export function paydayOf(month: string, payday: number | null | undefined): stri
 
   return `${month}-${String(day).padStart(2, "0")}`;
 }
+
+/** 給与の仕訳の日付。支給日 → 会社の給料日 → 対象月の末日 の順で決める */
+export function payrollEntryDate(rec: { pay_month: string; pay_date: string | null }, payday: number | null | undefined): string {
+  return rec.pay_date || paydayOf(rec.pay_month.slice(0, 7), payday ?? PAYDAY_END_OF_MONTH);
+}

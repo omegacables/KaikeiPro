@@ -237,8 +237,9 @@ export default function PayrollPage({
     setBusy(r.id);
     setError(null);
     try {
-      const entryId = await journalizePayroll(r.id);
-      await checkDuplicates([entryId]);
+      const res = await journalizePayroll(r.id);
+      if (!res.ok) throw new Error(res.error);
+      await checkDuplicates([res.data]);
       await fetchData();
     } catch (e) {
       setError(e instanceof Error ? e.message : "仕訳化に失敗しました");
@@ -272,7 +273,9 @@ export default function PayrollPage({
     const made: string[] = [];
     for (const r of pending) {
       try {
-        made.push(await journalizePayroll(r.id));
+        const res = await journalizePayroll(r.id);
+        if (!res.ok) throw new Error(res.error);
+        made.push(res.data);
       } catch (e) {
         errs.push(`${r.employee_name}: ${e instanceof Error ? e.message : "失敗"}`);
       }
