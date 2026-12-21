@@ -82,8 +82,10 @@ export async function analyzeBankCsv(
    * kind: "card" はクレジットカードの利用明細（相手は預金ではなく未払金）
    * notDuplicateOf: この仕訳は「もう入力済み」とみなさない。行番号ごとの仕訳の id
    *   （同じ日・同じ金額でも、明細の時刻か残高から別の取引だと分かっているもの）
+   * known: 行ごとの日付・金額・向きが、もう分かっているとき（写真の明細書は先に行を読み取ってある）。
+   *   AIが金額の欄に税抜の額を書くことがあるので、分かっている値を正とする
    */
-  options: { kind?: "bank" | "card"; notDuplicateOf?: Map<number, Set<string>> } = {}
+  options: { kind?: "bank" | "card"; notDuplicateOf?: Map<number, Set<string>>; known?: { date: string; amount: number; direction: "in" | "out" }[] } = {}
 ): Promise<BankCsvAnalysis> {
   if (dataRows.length === 0) {
     return { suggestions: [], warnings: ["データ行がありません"] };
@@ -316,10 +318,11 @@ ${TAX_CODES}
     if (rowIdx < 0 || rowIdx >= dataRows.length) continue;
     const label = `行${rowIdx + 1}`;
 
-    const date = String(obj.date ?? "").trim();
+    const known = options.known?.[rowIdx];
+    const date = known?.date ?? String(obj.date ?? "").trim();
     const description = String(obj.description ?? "").trim();
-    const amount = Math.round(Number(obj.amount ?? 0));
-    const direction = obj.direction === "in" ? "in" : "out";
+    const amount = known?.amount ?? Math.round(Number(obj.amount ?? 0));
+    const direction = known?.direction ?? (obj.direction === "in" ? "in" : "out");
     const memo = String(obj.memo ?? description ?? "").trim();
     const aiConfidence = typeof obj.confidence === "number" ? obj.confidence : 0.5;
 

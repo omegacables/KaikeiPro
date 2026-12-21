@@ -10,7 +10,7 @@ import { fetchAllRows } from "@/lib/fetch-all";
 import { statementLinesToTable } from "@/lib/inbox";
 import { decideStatementRow } from "@/lib/auto-approve";
 import { compareLines, isCutOffCopy, payeeKey, summarizeStatement, statementState, type LineIdentity, type SummaryLine } from "@/lib/statement-lines";
-import { analyzeBankCsv } from "./bank-csv-ai";
+import { analyzeBankCsv, type BankCsvSuggestion } from "./bank-csv-ai";
 import { importJournalEntries, type JournalImportVoucher } from "./journals";
 import { reconcileBankDeposits } from "./deposit-csv-ai";
 import type { Json } from "@/types/database";
@@ -406,11 +406,23 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
 
   // ---- 2. AIで仕訳を作る ----
   if (todo.length > 0) {
-    const table = statementLinesToTable(
-      todo.map((l) => ({ date: l.line_date, description: l.description, counterparty: l.counterparty, amount: l.amount, direction: l.direction, balanceAfter: l.balance_after }))
-    );
-    const { suggestions } = await analyzeBankCsv(clientId, table.header, table.rows, { kind, notDuplicateOf });
-    const byRow = new Map(suggestions.map((s) => [s.rowIdx, s]));
+    const byRow = new Map<number, BankCsvSuggestion>();
+    const ask = async (rows: number[]) => {
+      const part = rows.map((i) => todo[i]);
+      const table = statementLinesToTable(
+        part.map((l) => ({ date: l.line_date, description: l.description, counterparty: l.counterparty, amount: l.amount, direction: l.direction, balanceAfter: l.balance_after }))
+      );
+      const { suggestions } = await analyzeBankCsv(clientId, table.header, table.rows, {
+        kind,
+        notDuplicateOf: new Map(rows.flatMap((i, n) => (notDuplicateOf.has(i) ? [[n, notDuplicateOf.get(i)!] as const] : []))),
+        known: part.map((l) => ({ date: l.line_date as string, amount: Math.abs(l.amount), direction: l.direction === "deposit" ? "in" : "out" })),
+      });
+      for (const s of suggestions) byRow.set(rows[s.rowIdx], s);
+    };
+    await ask(todo.map((_, i) => i));
+    // 作れなかった行・貸借が合わない行は、その行だけでもう一度作らせる（1回だけ。それでもだめなら人に回す）
+    const failed = todo.map((_, i) => i).filter((i) => !byRow.has(i) || byRow.get(i)!.problem);
+    if (failed.length > 0) await ask(failed).catch((e) => console.error("[statement-lines] 作り直しに失敗:", e));
 
     // カードの明細は、登録しているカードが1枚ならカード取引の画面にも載せる（何枚もあるとどれか決められない）
     let cardAccountId: string | null = null;
@@ -425,11 +437,6 @@ export async function processStatementLines(receiptId: string, lineIds?: string[
       const s = byRow.get(i);
       if (!s) {
         await hold(line, "AIが仕訳を作れませんでした");
-        continue;
-      }
-      // 金額と向きは明細のものが正。AIが取り違えていたら作らない
-      if (s.amount !== Math.abs(line.amount) || (s.direction === "in") !== (line.direction === "deposit")) {
-        await hold(line, "AIの仕訳が明細の金額と合いませんでした");
         continue;
       }
       const decision = decideStatementRow(s, Boolean(lineIds));
