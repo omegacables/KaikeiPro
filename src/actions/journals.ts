@@ -416,6 +416,8 @@ export type JournalImportVoucher = {
   statementLineId?: string | null;
   /** カードの利用明細の行なら、その利用の金額と向き（out=利用、in=返金）。カード取引の画面にも載せるのに使う */
   cardUse?: { amount: number; direction: "in" | "out"; description: string } | null;
+  /** 明細に書いてあるとおりの文字（摘要をAIが言い換えたとき）。請求書・領収書との突き合わせで、相手の名前を見るのに使う */
+  statementText?: string | null;
   /** AIが自動で登録するとき: 用途などを利用者に確かめる仕訳（下書き・要確認で作り、確かめるまで試算表に入れない） */
   needsReview?: boolean;
 };
@@ -555,7 +557,9 @@ export async function importJournalEntries(
         // AIが迷ったものだけ、下書き・要確認で作る
         status: v.needsReview ? "draft" : "confirmed",
         needs_review: v.needsReview === true,
-        ...(options.auto ? { metadata: { auto_registered: true } } : {}),
+        ...(options.auto || v.statementText
+          ? { metadata: { ...(options.auto ? { auto_registered: true } : {}), ...(v.statementText ? { statement_text: v.statementText.slice(0, 200) } : {}) } }
+          : {}),
         source,
         created_by: user.id,
       })

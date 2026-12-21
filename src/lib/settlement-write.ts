@@ -52,7 +52,7 @@ export type EntryRow = {
   status: string;
   needs_review: boolean;
   receipt_id: string | null;
-  metadata: ({ settlement?: Settlement; payment_id?: string } & Record<string, unknown>) | null;
+  metadata: ({ settlement?: Settlement; payment_id?: string; /** 明細に書いてあるとおりの文字 */ statement_text?: string } & Record<string, unknown>) | null;
   journal_entry_lines: LineRow[];
 };
 

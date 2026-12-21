@@ -308,6 +308,7 @@ export default function JournalsPage() {
       rows.map((s) => ({
         date: s.date,
         description: s.memo,
+        statementText: s.description && s.description !== s.memo ? s.description : null,
         lines: s.lines.map((l) => ({
           accountCode: l.accountCode,
           debit: l.debit,

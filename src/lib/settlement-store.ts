@@ -193,7 +193,7 @@ export async function loadSettlementData(db: Db, clientId: string, range?: { fro
       if (e.receipt_id || e.metadata?.settlement || e.metadata?.payment_id) continue;
       const side = moneySide(toLines(e), e.source);
       if (!side) continue;
-      const text = e.description ?? "";
+      const text = e.metadata?.statement_text ?? e.description ?? "";
       moneys.push({
         id: e.id,
         kind: "entry",
@@ -203,7 +203,7 @@ export async function loadSettlementData(db: Db, clientId: string, range?: { fro
         direction: side.direction,
         text,
         partnerId: null,
-        label: text || "摘要なし",
+        label: e.description || text || "摘要なし",
         undecided: false,
         locked: isLocked(e.entry_date),
         entry: e,
