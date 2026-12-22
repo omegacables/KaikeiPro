@@ -136,11 +136,11 @@ export function findSameMoneyEntry(
   return null;
 }
 
-/** 行に書かれた金額（カンマ・円記号を除いた正の整数）を拾う */
+/** 行に書かれた金額（カンマ・円記号・符号を除いた正の整数）を拾う。楽天銀行などのCSVは、出金を「-11000」と書く */
 export function amountsInRow(row: string[]): number[] {
   const out: number[] = [];
   for (const cell of row) {
-    const s = cell.normalize("NFKC").replace(/[,¥￥円\s]/g, "");
+    const s = cell.normalize("NFKC").replace(/[,¥￥円\s]/g, "").replace(/^[-−▲△+]/, "");
     if (/^\d+$/.test(s)) {
       const n = Number(s);
       // 日付（20260302 など）や口座番号は金額として扱わない
