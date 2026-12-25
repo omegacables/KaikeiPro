@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef, memo } from "react";
+import { useState, useCallback, useLayoutEffect, useRef, memo } from "react";
 
 interface AmountInputProps {
   /** 3桁区切りを含まない数値文字列。空文字は未入力 */
@@ -13,6 +13,8 @@ interface AmountInputProps {
   disabled?: boolean;
   /** 小数を許す（年利など）。既定は整数のみ */
   allowDecimal?: boolean;
+  /** マイナスを許す（期首残高の繰越利益剰余金など、残高が反対側になりうる欄）。既定は許さない */
+  allowNegative?: boolean;
 }
 
 /** 全角数字と全角のカンマ・ピリオドを半角に直す */
@@ -36,15 +38,23 @@ function toHalfWidth(v: string): string {
  *
  * 読み取れないときに 0 や空にしてしまうと、打ったはずの金額が黙って消える。
  * 呼び出し側が「未入力」と「読み取れない」を区別できるよう null を返す。
- * マイナスは受け付けない（帳簿にマイナスは使わない）。
+ * マイナスは既定では受け付けない（帳簿にマイナスは使わない）。
+ * allowNegative のときだけ、先頭の「-」「△」「▲」をマイナスとして読む。
+ * 日本語入力のまま打つと「ー」「－」になるので、それも同じに扱う。
  */
-export function parseAmountInput(raw: string, allowDecimal = false): string | null {
+export function parseAmountInput(raw: string, allowDecimal = false, allowNegative = false): string | null {
   // 通貨記号・単位・区切り・空白は金額の一部ではないので落とす
-  const s = toHalfWidth(raw).replace(/[,\s　¥￥円]/g, "");
+  let s = toHalfWidth(raw).replace(/[,\s　¥￥円]/g, "");
   if (s === "") return "";
+  let sign = "";
+  if (allowNegative && /^[-－−‐–—ー△▲]/.test(s)) {
+    sign = "-";
+    s = s.slice(1);
+    if (s === "") return null; // 記号だけでは金額にならない
+  }
   const re = allowDecimal ? /^\d*\.?\d*$/ : /^\d*$/;
   if (!re.test(s)) return null;
-  return s;
+  return sign + s;
 }
 
 /**
@@ -85,9 +95,23 @@ export const AmountInput = memo(function AmountInput({
   placeholder,
   disabled,
   allowDecimal = false,
+  allowNegative = false,
 }: AmountInputProps) {
   // 編集中は素の数字、そうでなければカンマ付きを表示する
   const [editing, setEditing] = useState(false);
+  const elRef = useRef<HTMLInputElement | null>(null);
+  const setRef = useCallback(
+    (el: HTMLInputElement | null) => {
+      elRef.current = el;
+      inputRef?.(el);
+    },
+    [inputRef]
+  );
+  // 欄に入ると表示が「700,000」から「700000」に変わり、onFocus で付けた全選択が外れる。
+  // そのまま打つと後ろにつながって桁が増えるので、表示が変わったあとでもう一度全選択する
+  useLayoutEffect(() => {
+    if (editing && elRef.current === document.activeElement) elRef.current?.select();
+  }, [editing]);
   // 読み取れなかった打ち込み。null なら確定値を表示している
   const [draft, setDraft] = useState<string | null>(null);
 
@@ -100,7 +124,7 @@ export const AmountInput = memo(function AmountInput({
 
   const commit = useCallback(
     (raw: string) => {
-      const parsed = parseAmountInput(raw, allowDecimal);
+      const parsed = parseAmountInput(raw, allowDecimal, allowNegative);
       if (parsed === null) {
         // 打った内容を残して知らせる。消してしまうと打ち直しになるうえ、
         // 何が起きたのか分からない
@@ -110,7 +134,7 @@ export const AmountInput = memo(function AmountInput({
       setDraft(null);
       onChange(parsed);
     },
-    [onChange, allowDecimal]
+    [onChange, allowDecimal, allowNegative]
   );
 
   const handleChange = useCallback(
@@ -149,9 +173,10 @@ export const AmountInput = memo(function AmountInput({
 
   return (
     <input
-      ref={inputRef}
+      ref={setRef}
       type="text"
-      inputMode={allowDecimal ? "decimal" : "numeric"}
+      // スマホの数字キーボードにはマイナスが無いので、マイナスを許す欄では通常のキーボードを出す
+      inputMode={allowNegative ? "text" : allowDecimal ? "decimal" : "numeric"}
       value={display}
       placeholder={placeholder}
       disabled={disabled}

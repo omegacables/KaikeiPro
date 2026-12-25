@@ -114,8 +114,9 @@ export default function OpeningBalancesPage({
         balance: (isContra(r) ? -1 : 1) * num(values[r.account_id] ?? ""),
       }));
       await saveOpeningBalances(id, fiscalYearStart, items);
-      setSuccess(`${fiscalYearStart} 時点の期首残高を保存しました。`);
+      // 読み込み直しが知らせを消すので、終わってから出す
       await fetchData();
+      setSuccess(`${fiscalYearStart} 時点の期首残高を保存しました。`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "保存に失敗しました");
     } finally {
@@ -174,6 +175,9 @@ export default function OpeningBalancesPage({
           このソフトで最初の年度は、前の年度の決算書（貸借対照表）の各科目の残高を入力してください。保存すると
           <span className="font-medium text-foreground"> {fiscalYearStart} </span>
           付の「期首残高（前期繰越）」仕訳を作成し、試算表・帳簿の前期繰越に反映されます。
+          決算書で「△」や「-」が付いている残高（赤字がたまっている会社の繰越利益剰余金など）は、
+          <span className="font-medium text-foreground">-500000</span> のように先頭に「-」か「△」を付けて入力してください。
+          「控除」と付いた科目は、記号を付けずに入力します。
         </p>
       )}
 
@@ -258,6 +262,8 @@ export default function OpeningBalancesPage({
                         </div>
                         <AmountInput
                           disabled={carried}
+                          // 控除の科目は正の数で入れてもらう（マイナスを許すと反対側に入る）
+                          allowNegative={!isContra(r)}
                           value={values[r.account_id] ?? ""}
                           onChange={(v) =>
                             setValues((prev) => ({

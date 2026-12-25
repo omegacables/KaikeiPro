@@ -30,6 +30,20 @@ describe("normalizeAmount（計算に使う値の取り出し）", () => {
     expect(normalizeAmount("-1000")).toBe("");
   });
 
+  it("許した欄だけ、先頭の - △ ▲ をマイナスとして読む（全角・日本語入力の長音も）", () => {
+    for (const v of ["-1,234,567", "△1,234,567", "▲1234567円", "－１２３４５６７", "ー1234567", "−1234567", "¥-1,234,567", "-¥1,234,567"]) {
+      expect(parseAmountInput(v, false, true), v).toBe("-1234567");
+    }
+    expect(formatAmount("-1234567")).toBe("-1,234,567");
+    expect(formatAmount("-500000")).toBe("-500,000");
+    expect(parseAmountInput("1,000", false, true)).toBe("1000");
+    // 記号だけ・途中の記号は金額として読まない
+    expect(parseAmountInput("-", false, true)).toBeNull();
+    expect(parseAmountInput("10-00", false, true)).toBeNull();
+    // 許していない欄は従来どおり
+    expect(parseAmountInput("△1000")).toBeNull();
+  });
+
   it("既定では小数を受け付けない（金額は整数）", () => {
     expect(normalizeAmount("1000.5")).toBe("");
   });
