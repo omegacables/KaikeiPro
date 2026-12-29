@@ -12,6 +12,7 @@ import { classifyEntryLines } from "@/lib/tax-classify-db";
 import { loadEntertainmentContext } from "@/lib/entertainment-db";
 import { isEntertainmentAccount, isEntertainmentKind, perPersonLimit } from "@/lib/entertainment";
 import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
+import { PAYMENT_WAIT_MESSAGE, waitsForStatement } from "@/lib/payment-method";
 import { autoSettle } from "@/lib/settlement-store";
 import { assignPartnerSubAccounts } from "@/lib/partner-sub-accounts";
 import { findPayableAccountId } from "@/lib/card-payable";
@@ -37,7 +38,9 @@ import type { OcrResult, AiJournalSuggestion } from "@/types/index";
  */
 export async function generateJournalSuggestion(
   receiptId: string,
-  memo?: string | null
+  memo?: string | null,
+  /** suggestOnly: 案だけを返し、仕訳は作らない（明細の仕訳に書類の中身を使うとき） */
+  opts: { suggestOnly?: boolean } = {}
 ): Promise<AiJournalSuggestion> {
   console.log(`[ai-journal] generateJournalSuggestion開始: ${receiptId}, memo=${memo ? "あり" : "なし"}`);
   // 所有権チェック（IDOR対策）: 呼び出し者がこの証憑にアクセスできることを確認（下は admin client で読むため）
@@ -56,6 +59,17 @@ export async function generateJournalSuggestion(
   const ocrResult = receipt.ocr_result as OcrResult | null;
   if (!ocrResult) {
     throw new Error("OCR結果がありません。先にOCRを実行してください。");
+  }
+
+  // 支払方法が分からない書類は、何で払ったかを決めつけず、明細が届くまで仕訳を作らない
+  if (!opts.suggestOnly && waitsForStatement({ ...ocrResult, direction: receipt.direction, document_type: receipt.document_type ?? ocrResult.document_type, payment_method: receipt.payment_method })) {
+    if (!(await existingJournalForReceipt(supabase, receiptId))) {
+      await supabase
+        .from("receipts")
+        .update({ ocr_result: { ...ocrResult, payment_wait: true, journal_pending: undefined } as unknown as import("@/types/database").Json })
+        .eq("id", receiptId);
+    }
+    throw new Error(PAYMENT_WAIT_MESSAGE);
   }
 
   // 2. クライアントの勘定科目一覧取得
@@ -146,9 +160,9 @@ export async function generateJournalSuggestion(
 - ${isIssued ? "入金方法" : "支払方法"}: ${receipt.payment_method ?? "不明"}${forexNote}${extraOcr}${learnedHint}`;
 
   // 受領した書類の貸方（払ったお金の出どころ）。支払期限のある請求書は、まだ払っていない
-  const unpaidBill = isUnpaidBill({ ...ocrResult, document_type: receipt.document_type ?? ocrResult.document_type });
+  const unpaidBill = isUnpaidBill({ ...ocrResult, document_type: receipt.document_type ?? ocrResult.document_type, payment_method: receipt.payment_method });
   const settlementRule = unpaidBill
-    ? unpaidBillRule(ocrResult.payment_due_date as string)
+    ? unpaidBillRule(ocrResult.payment_due_date)
     : `支払方法に応じた貸方科目を選択:
    - cash → 現金
    - card → 未払金
@@ -336,6 +350,7 @@ JSONのみ返してください。`;
     .eq("id", receiptId);
 
   // 5. AI提案を自動で仕訳帳に記録
+  if (opts.suggestOnly) return suggestion;
   await autoCreateJournalFromSuggestion(receiptId, receipt, suggestion, accounts ?? [], memo, perPersonLimit(suggestion.entry_date ?? ocrResult.date ?? new Date().toISOString().slice(0, 10), ent.settings));
 
   return suggestion;

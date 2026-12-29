@@ -7,6 +7,8 @@ import { downloadReceiptImage } from "./receipt-storage";
 import { resolvePrintedDate } from "@/lib/printed-date";
 import { toJstDate } from "@/lib/fiscal";
 import { measurePhoto, photoProblem } from "@/lib/photo-quality";
+import { isPaymentMethod, paymentFromText, printedPaymentMethod, waitsForStatement, type PaymentMethod } from "@/lib/payment-method";
+import { settleWaitingReceipts, taughtPaymentMethod } from "@/lib/waiting-receipts";
 import { generateJournalSuggestion } from "./ai-journal";
 import { DOCUMENT_TYPES, type OcrResult } from "@/types/index";
 
@@ -134,7 +136,7 @@ export async function processReceiptOcr(
       {
         text: `${isPdf ? "このPDF" : "この画像"}に含まれる領収書・書類を全て読み取り、以下のJSON形式で返してください。値が不明な場合はnullにしてください。JSONのみ返し、説明文は不要です。
 
-{"receipts":[{"box":[上,左,下,右],"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02、R8.3.2）","vendor_name":"店名・発行者","customer_name":"宛名（「○○御中」「○○様」の○○。上様・無記入はnull）","amount_total":合計金額数値,"amount_tax_excluded":税抜金額数値,"tax_amount":税額数値,"tax_rate":税率小数,"currency":"JPY等","items":["品目"],"invoice_number":"適格請求書発行事業者の登録番号 T+13桁のみ。無ければnull","document_number":"請求書番号・領収書No等の一般書類番号（登録番号以外）。無ければnull","document_type":"qualified_invoice|category_invoice|receipt|statement|delivery_note|purchase_order|goods_receipt|estimate|contract|other","payment_method":"cash|card|e_money|bank_transfer|null","direction":"issued|received","guest_count":人数数値またはnull,"withholding_tax":源泉徴収税額数値またはnull,"payment_due_date":"YYYY-MM-DD またはnull","sales_report":true|false,"sales_breakdown":{"cash":数値,"card":数値,"e_money":数値,"other":数値,"rate10":数値,"rate8":数値}またはnull,"legibility":"clear|partly_unclear|unreadable","handwritten":true|false,"unclear_fields":["読み取りにくかった項目"],"confidence":0.0-1.0}]}
+{"receipts":[{"box":[上,左,下,右],"date":"YYYY-MM-DD","date_text":"日付欄に印字されているとおりの文字（例: 26-03-02、R8.3.2）","vendor_name":"店名・発行者","customer_name":"宛名（「○○御中」「○○様」の○○。上様・無記入はnull）","amount_total":合計金額数値,"amount_tax_excluded":税抜金額数値,"tax_amount":税額数値,"tax_rate":税率小数,"currency":"JPY等","items":["品目"],"invoice_number":"適格請求書発行事業者の登録番号 T+13桁のみ。無ければnull","document_number":"請求書番号・領収書No等の一般書類番号（登録番号以外）。無ければnull","document_type":"qualified_invoice|category_invoice|receipt|statement|delivery_note|purchase_order|goods_receipt|estimate|contract|other","payment_method":"cash|card|e_money|bank_transfer|null","payment_evidence":"payment_method の根拠として書類に印字されている文字をそのまま（例: お預り 2,000 お釣り 500／VISA ****1234／交通系IC／お振込先）。無ければnull","direction":"issued|received","guest_count":人数数値またはnull,"withholding_tax":源泉徴収税額数値またはnull,"payment_due_date":"YYYY-MM-DD またはnull","sales_report":true|false,"sales_breakdown":{"cash":数値,"card":数値,"e_money":数値,"other":数値,"rate10":数値,"rate8":数値}またはnull,"legibility":"clear|partly_unclear|unreadable","handwritten":true|false,"unclear_fields":["読み取りにくかった項目"],"confidence":0.0-1.0}]}
 
 document_typeの判定基準:
 - qualified_invoice: T+13桁の登録番号がある請求書
@@ -159,7 +161,9 @@ direction（自社「${clientName || "名称不明"}」基準）:
 - issued: 自社が発行者（発行元に自社名）
 - received: 取引先から受領（宛名に自社名、または判断不能）
 
-payment_method: cash=現金/釣銭あり、card=クレジット/デビット、e_money=電子マネー/QR決済、bank_transfer=振込
+payment_method: cash=現金/お預り・釣銭の印字あり、card=クレジット/デビット、e_money=電子マネー/QR決済、bank_transfer=振込
+- 支払方法が書類に印字されているときだけ入れ、その文字を payment_evidence に写す。印字が無ければ両方とも null にする
+- 「領収書だから現金」「ネットのサービスだからカード」のような推測はしない。「領収しました」「Amount paid」「支払済み」だけでは支払方法は分からないので null
 
 追加の項目:
 - guest_count: 飲食店のレシートに「人数」「客数」「お客様○名」などの印字があればその数。無ければ null（推測しない）
@@ -223,12 +227,13 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         amountJpy = originalAmount;
       }
 
-      const validPaymentMethods = ["cash", "card", "e_money", "bank_transfer"];
-      const detectedPayment = validPaymentMethods.includes(
-        parsed.payment_method as string
-      )
-        ? (parsed.payment_method as "cash" | "card" | "e_money" | "bank_transfer")
-        : null;
+      // 支払方法は、書類に印字された根拠があるものだけを使う（AIの推測は使わない）
+      const printed = printedPaymentMethod(parsed.payment_method, parsed.payment_evidence);
+      const vendorName = typeof parsed.vendor_name === "string" ? parsed.vendor_name.trim() : "";
+      const told = paymentFromText(memo);
+      const taught = !told && !printed && vendorName ? await taughtPaymentMethod(supabase, receipt.client_id, vendorName) : null;
+      const detectedPayment = told ?? printed ?? taught;
+      const paymentSource: OcrResult["payment_source"] = told ? "user" : printed ? "printed" : taught ? "taught" : undefined;
 
       const taxExcluded =
         typeof parsed.amount_tax_excluded === "number"
@@ -264,6 +269,8 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         vendor_name: (parsed.vendor_name as string) || undefined,
         customer_name: typeof parsed.customer_name === "string" && parsed.customer_name.trim() ? parsed.customer_name.trim().slice(0, 100) : undefined,
         payment_method: detectedPayment,
+        payment_evidence: printed ? String(parsed.payment_evidence).trim().slice(0, 100) : undefined,
+        payment_source: paymentSource,
         amount_total: amountJpy ?? originalAmount,
         amount_tax_excluded:
           taxExcluded != null
@@ -314,12 +321,20 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
     // 仕訳を作り終えた証憑は、読み取り結果を書き換えず、写真の中の位置と順番だけを入れ直す
     const { data: groupRows } = await supabase
       .from("receipts")
-      .select("id, status, ocr_result, uploaded_at")
+      .select("id, status, ocr_result, uploaded_at, payment_method")
       .eq("client_id", receipt.client_id)
       .eq("image_path", receipt.image_path)
       .neq("id", receiptId)
       .order("uploaded_at", { ascending: true });
-    const existingSiblings = (groupRows ?? []) as { id: string; status: string; ocr_result: OcrResult | null }[];
+    const waiting: string[] = [];
+    const existingSiblings = (groupRows ?? []) as { id: string; status: string; ocr_result: OcrResult | null; payment_method: string | null }[];
+    // 取り込んだ人・送り手が指定したか、あとから人・明細で決まった支払方法。前の読み取りでAIが入れたものは読み直す
+    const givenPayment = (r: { payment_method: string | null; ocr_result: unknown }): PaymentMethod | null => {
+      const prev = r.ocr_result as OcrResult | null;
+      const byAi = prev && prev.source !== "api" && prev.payment_method === r.payment_method && prev.payment_source !== "user" && prev.payment_source !== "statement";
+      return isPaymentMethod(r.payment_method) && !byAi ? r.payment_method : null;
+    };
+    const uploadPayment = givenPayment(receipt);
     for (let i = 0; i < receiptsArray.length; i++) {
       const parsed = (receiptsArray[i] as Record<string, unknown>) ?? {};
       const { ocrResult, detectedPayment, documentType } = await buildOcrFromParsed(parsed);
@@ -359,7 +374,7 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
             client_id: receipt.client_id,
             uploaded_by: receipt.uploaded_by,
             image_path: receipt.image_path,
-            payment_method: receipt.payment_method,
+            payment_method: uploadPayment,
             status: "uploaded",
             original_filename: receipt.original_filename
               ? `${receipt.original_filename} (#${i + 1})`
@@ -406,18 +421,26 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         documentType === "statement" ||
         documentType === "estimate" ||
         documentType === "contract";
+      // 支払方法が分からない書類は、仕訳を作らずに通帳・カードの明細を待つ（何で払ったかを決めつけない）
+      const given = reuse ? givenPayment(reuse) : uploadPayment;
+      const paymentMethod = given ?? detectedPayment;
+      const direction = parsed.direction === "issued" || parsed.sales_report === true ? "issued" : "received";
+      const waits = !skipJournal && reuse?.status !== "journalized" && waitsForStatement({ ...ocrResult, direction, document_type: documentType, payment_method: paymentMethod });
+      if (waits) ocrResult.payment_wait = true;
       // 仕訳をあとで作るときは、まだ作っていない印を付けておく（途中で止まっても続きから作れる）
-      if (opts.deferJournal && !skipJournal) ocrResult.journal_pending = true;
+      if (opts.deferJournal && !skipJournal && !waits) ocrResult.journal_pending = true;
 
       const updateData: Record<string, unknown> = {
         ocr_result: ocrResult as unknown as import("@/types/database").Json,
         status: "ocr_done",
         // AI判定: 発行(自社発行) / 受領(取引先から受領)。不明時は received。売上日報は自社の売上なので発行
-        direction: parsed.direction === "issued" || parsed.sales_report === true ? "issued" : "received",
+        direction,
         document_type: documentType ?? null,
       };
-      if (!receipt.payment_method && detectedPayment) {
-        updateData.payment_method = detectedPayment;
+      updateData.payment_method = paymentMethod;
+      if (given && given !== detectedPayment) {
+        ocrResult.payment_method = given;
+        ocrResult.payment_source = "user";
       }
 
       const { error: updateErr } = await supabase
@@ -435,6 +458,10 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         console.log(`[ocr] 仕訳を作らない書類のため提案を省略 (${currentId}): ${ocrResult.legibility ?? ""} ${documentType ?? ""}`);
         continue;
       }
+      if (waits) {
+        waiting.push(currentId);
+        continue;
+      }
       if (opts.deferJournal) continue;
 
       // 仕訳提案は別途 try/catch — 失敗しても OCR 結果は保持する
@@ -446,6 +473,9 @@ box: そのレシートが${isPdf ? "ページ" : "画像"}のどこに写って
         console.error(`[ocr] 仕訳提案エラー (${currentId}):`, suggErr instanceof Error ? suggErr.message : suggErr);
       }
     }
+
+    // 明細が先に入っていれば、その行とつないで片づける
+    if (waiting.length) await settleWaitingReceipts(supabase, receipt.client_id, { receiptIds: waiting });
 
     // 1件目のOcrResultを返す（後方互換）
     const { ocrResult: firstResult } = await buildOcrFromParsed(

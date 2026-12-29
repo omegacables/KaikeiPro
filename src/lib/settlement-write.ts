@@ -258,6 +258,21 @@ async function mergeSame(db: Db, money: MoneyRow, doc: DocRow, keepDoc: boolean,
   return s.id;
 }
 
+/**
+ * 明細の仕訳に、待っていた書類を付ける（1つの取引にする）。
+ * lines: 書類から決めた費用の行。渡すと相手の行をそれに直して確認済にする。null なら行は明細から作ったまま
+ */
+export async function attachReceipt(db: Db, e: EntryRow, direction: "in" | "out", doc: { receiptId: string; date: string; name: string; amount: number }, lines: Record<string, unknown>[] | null): Promise<void> {
+  if (lines) await replaceLines(db, e.id, otherSide(e, direction).map((l) => l.id), lines);
+  await patchMetadata(
+    db,
+    e.id,
+    { settlement: { same: true, auto: true, at: new Date().toISOString(), document: { entry_date: doc.date, description: doc.name, amount: doc.amount, lines: [] } } },
+    { receipt_id: doc.receiptId, ...(lines ? confirmPatch(e) : {}) }
+  );
+  if (lines) await resolveInbox(db, e.id);
+}
+
 /** 消し込んだ額が請求額に届いた請求書を「入金済」にする。変えた件数を返す */
 async function markPaid(db: Db, invoiceIds: string[]): Promise<number> {
   if (invoiceIds.length === 0) return 0;
