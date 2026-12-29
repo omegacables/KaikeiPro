@@ -1,0 +1,134 @@
+/* AI経理相談のアバターの動き。値は「体」「頭」「目」「口」ごとに分け、状態（data-state）で切り替える */
+.figure {
+  overflow: hidden;
+}
+.body,
+.head,
+.eyes,
+.pupils,
+.mouth,
+.arm,
+.dot {
+  transform-box: fill-box;
+}
+.body {
+  transform-origin: 50% 100%;
+  animation: breathe 4s ease-in-out infinite;
+}
+.head {
+  transform-origin: 50% 90%;
+  transition: transform 240ms ease;
+  animation: sway 8s ease-in-out infinite;
+}
+.eyes {
+  transform-origin: 50% 50%;
+  animation: blink 5s infinite;
+}
+.pupils {
+  transition: transform 240ms ease;
+}
+.mouth {
+  transform-origin: 50% 30%;
+}
+.arm {
+  transform-origin: 80% 95%;
+  opacity: 0;
+  transform: translateY(24px);
+  transition: transform 240ms ease, opacity 150ms ease;
+}
+.dots {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.open {
+  display: none;
+}
+
+/* 考え中：首をかしげて上を見て、あごに手を当てる */
+.figure[data-state="thinking"] .head {
+  animation: ponder 3.2s ease-in-out infinite;
+}
+.figure[data-state="thinking"] .pupils {
+  transform: translate(2px, -3px);
+}
+.figure[data-state="thinking"] .arm {
+  opacity: 1;
+  transform: none;
+}
+.figure[data-state="thinking"] .dots {
+  opacity: 1;
+}
+.figure[data-state="thinking"] .dot {
+  transform-origin: 50% 50%;
+  animation: dot 1.2s ease-in-out infinite;
+}
+.figure[data-state="thinking"] .dot:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.figure[data-state="thinking"] .dot:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+/* 話し中：口を開け閉めして、少しうなずく */
+.figure[data-state="talking"] .closed,
+.figure[data-state="nod"] .closed {
+  display: none;
+}
+.figure[data-state="talking"] .open,
+.figure[data-state="nod"] .open {
+  display: inline;
+}
+.figure[data-state="talking"] .mouth {
+  animation: talk 420ms ease-in-out infinite;
+}
+.figure[data-state="talking"] .head {
+  animation: speak 2.4s ease-in-out infinite;
+}
+
+/* 話し終わり：笑って2回うなずく */
+.figure[data-state="nod"] .head {
+  animation: nod 1.4s ease-in-out 1;
+}
+
+@keyframes breathe {
+  50% { transform: scaleY(1.012); }
+}
+@keyframes sway {
+  25% { transform: rotate(-1deg); }
+  75% { transform: rotate(1deg); }
+}
+@keyframes blink {
+  0%, 94%, 100% { transform: scaleY(1); }
+  97% { transform: scaleY(0.08); }
+}
+@keyframes ponder {
+  0%, 100% { transform: rotate(4deg); }
+  50% { transform: rotate(7deg); }
+}
+@keyframes dot {
+  0%, 60%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-4px); }
+}
+@keyframes talk {
+  0%, 100% { transform: scaleY(0.35); }
+  35% { transform: scaleY(1); }
+  65% { transform: scaleY(0.6); }
+}
+@keyframes speak {
+  0%, 100% { transform: rotate(-1deg); }
+  30% { transform: translateY(1.5px) rotate(1deg); }
+  60% { transform: rotate(0.5deg); }
+}
+@keyframes nod {
+  0%, 50%, 100% { transform: translateY(0); }
+  25%, 75% { transform: translateY(5px) rotate(1deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .figure *,
+  .figure[data-state] .head,
+  .figure[data-state] .mouth,
+  .figure[data-state] .dot {
+    animation: none;
+    transition: none;
+  }
+}

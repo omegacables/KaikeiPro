@@ -4,18 +4,20 @@
 
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { CalendarCheck, CalendarClock, CreditCard, FileCheck, House, MonitorCog, NotebookPen, Settings, Star, type LucideIcon } from "lucide-react";
+import { CalendarCheck, CalendarClock, CreditCard, FileCheck, House, MessagesSquare, MonitorCog, NotebookPen, Settings, Star, type LucideIcon } from "lucide-react";
 import { CountBadge } from "@/components/ui/count-badge";
 import { cn } from "@/lib/utils";
 import { SIMPLE_MENU, activeSimpleMenu, simpleHref, type SimpleMenuItem, type SimpleMenuKey } from "@/lib/simple/menu";
 import { usePinnedMenus } from "@/lib/simple/display-mode";
 import { useSimpleWork } from "@/lib/simple/use-simple-work";
+import { useConsultUnread } from "@/lib/ai-consult/use-unread";
 
 const ICONS: Record<SimpleMenuKey, LucideIcon> = {
   home: House,
   record: NotebookPen,
   evidence: FileCheck,
   statements: CreditCard,
+  consult: MessagesSquare,
   month_end: CalendarCheck,
   tax_calendar: CalendarClock,
   settings: Settings,
@@ -27,11 +29,12 @@ export function SimpleNav({ clientId, userId, onNavigate }: { clientId: string; 
   const active = activeSimpleMenu(pathname, useSearchParams().get("tab"));
   const { work } = useSimpleWork(clientId);
   const { pins, toggle } = usePinnedMenus(userId);
+  const answers = useConsultUnread(clientId);
   const pinned = SIMPLE_MENU.flatMap((g) => g.items).filter((i) => i.pinnable && pins.includes(i.key));
 
   const row = (item: SimpleMenuItem, inPins: boolean) => {
     const Icon = ICONS[item.key];
-    const count = item.badge && work ? work[item.badge] : 0;
+    const count = item.badge === "consult" ? answers : item.badge && work ? work[item.badge] : 0;
     const isPinned = pins.includes(item.key);
     // 「よく使う」と下の一覧の両方に同じ項目があるときは、下の一覧の方を選ばれた状態にする
     const isActive = !inPins && active === item.key;

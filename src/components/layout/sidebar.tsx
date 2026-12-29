@@ -34,6 +34,8 @@ import {
   Percent,
   Package,
   Repeat,
+  MessagesSquare,
+  Gauge,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useDisplayMode, rememberDisplayHint } from "@/lib/simple/display-mode";
@@ -46,11 +48,12 @@ import { useMobileNav } from "@/components/layout/mobile-nav";
 import { IconButton } from "@/components/ui/icon-button";
 import { CountBadge } from "@/components/ui/count-badge";
 import { useReviewCount } from "@/lib/review-count";
+import { useAdvisorPending, useConsultUnread } from "@/lib/ai-consult/use-unread";
 
 type ClientOption = { id: string; name: string; entity_type?: "individual" | "corporation" | null };
 
-/** only: 個人事業主だけ／法人だけに出す項目（区分が分からないときは両方出す） */
-type NavItem = { href: string; label: string; icon: typeof Calculator; only?: "individual" | "corporation" };
+/** only: 個人事業主だけ／法人だけに出す項目（区分が分からないときは両方出す）。clientOnly: 顧問先の人だけに出す項目 */
+type NavItem = { href: string; label: string; icon: typeof Calculator; only?: "individual" | "corporation"; clientOnly?: boolean };
 type NavGroup = { key: string; label: string; icon: typeof Calculator; items: NavItem[] };
 
 // 業務メニューはトグル式のグループにまとめる（開くとアコーディオンで項目を表示）
@@ -67,6 +70,7 @@ const NAV_GROUPS: NavGroup[] = [
       // 銀行連携は一旦非表示（コードは残す。仕訳入力ページのCSV取込で代替）
       // { href: "/bank-transactions", label: "口座取引", icon: Banknote },
       { href: "/card-transactions", label: "カード取引", icon: CreditCard },
+      { href: "/consult", label: "AI経理相談", icon: MessagesSquare, clientOnly: true },
     ],
   },
   {
@@ -138,16 +142,19 @@ function ClientNavAccordion({
   userId,
   entityType,
   badges = {},
+  forClient = false,
 }: {
   /** 項目（href）ごとの残っている件数。赤い印で出す */
   badges?: Record<string, number>;
+  /** 顧問先の人のメニューか（税理士側には出さない項目がある） */
+  forClient?: boolean;
   basePath: string;
   userId: string | null;
   entityType?: "individual" | "corporation" | null;
 }) {
   const pathname = usePathname();
   // 個人事業主には法人税申告書を、法人には青色申告決算書を出さない
-  const navGroups = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => !i.only || !entityType || i.only === entityType) }));
+  const navGroups = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter((i) => (forClient || !i.clientOnly) && (!i.only || !entityType || i.only === entityType)) }));
 
   // 現在ページが属するグループ
   const activeGroupKey = navGroups.find((g) =>
@@ -240,6 +247,9 @@ export function Sidebar() {
   const isClient = user?.role === "client";
   const { simple, pending } = useDisplayMode();
   const reviewCount = useReviewCount(isClient && !simple && !pending ? user.clientId : null);
+  const consultAnswers = useConsultUnread(isClient && !simple && !pending ? user.clientId : null);
+  const isAdvisor = user?.role === "admin" || user?.role === "staff";
+  const advisorPending = useAdvisorPending(isAdvisor);
   useEffect(() => {
     if (user) rememberDisplayHint(simple);
   }, [user, simple]);
@@ -389,6 +399,18 @@ export function Sidebar() {
                 <Users className="size-5 shrink-0" />
                 <span>顧問先管理</span>
               </Link>
+              <Link
+                href="/ai-usage"
+                className={cn(
+                  "flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm",
+                  pathname === "/ai-usage"
+                    ? "bg-primary-light/20 text-cream font-semibold"
+                    : "text-sage hover:bg-slate-purple/50 hover:text-cream"
+                )}
+              >
+                <Gauge className="size-5 shrink-0" />
+                <span>AIの利用状況</span>
+              </Link>
             </>
           ) : isClient && user.clientId ? (
             /* Client user: show business menu directly.
@@ -448,13 +470,28 @@ export function Sidebar() {
                       業務メニュー
                     </p>
                   </div>
-                  <ClientNavAccordion badges={{ "/documents": reviewCount }} basePath={`/clients/${user.clientId}`} userId={user?.id ?? null} entityType={clients.find((c) => c.id === user.clientId)?.entity_type} />
+                  <ClientNavAccordion forClient badges={{ "/documents": reviewCount, "/consult": consultAnswers }} basePath={`/clients/${user.clientId}`} userId={user?.id ?? null} entityType={clients.find((c) => c.id === user.clientId)?.entity_type} />
                 </>
               )}
             </>
           ) : (
             /* Regular users: show client selector and sub-nav */
             <>
+              {isAdvisor && (
+                <Link
+                  href="/consult-reviews"
+                  className={cn(
+                    "flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm",
+                    pathname === "/consult-reviews"
+                      ? "bg-primary-light/20 text-cream font-semibold"
+                      : "text-sage hover:bg-slate-purple/50 hover:text-cream"
+                  )}
+                >
+                  <MessagesSquare className="size-5 shrink-0" />
+                  <span>顧問先からの質問</span>
+                  <CountBadge count={advisorPending} className="ml-auto" />
+                </Link>
+              )}
               {/* Client Selector */}
               <div className="mt-4 mb-2 px-3 flex flex-wrap items-center justify-between gap-2">
                 <p className="text-white text-[10px] font-bold uppercase tracking-widest">

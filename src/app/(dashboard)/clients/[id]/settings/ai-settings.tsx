@@ -71,7 +71,8 @@ export function AiSettingsContent() {
         <Bot className="size-4 mt-0.5 shrink-0" />
         <div>
           証憑の読み取りや仕訳の提案にAI（Google Gemini）を使っています。証憑の画像や銀行明細そのものは、
-          読み取りのためにAIへ送ります。ここで選べるのは、精度を上げるためにAIへの指示に<strong>追加で添えている情報</strong>です。
+          読み取りのためにAIへ送ります。「AI経理相談」では Claude（Anthropic）を使い、相談の文と、見せると選んだときの帳簿の数字を送ります。
+          ここで選べるのは、精度を上げるためにAIへの指示に<strong>追加で添えている情報</strong>です。
         </div>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}

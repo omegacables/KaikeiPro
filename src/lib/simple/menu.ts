@@ -3,7 +3,7 @@
  * path は顧問先より後ろ（"/journals"）、全体の画面は "~/dashboard"。
  */
 
-export type SimpleMenuKey = "home" | "record" | "evidence" | "statements" | "month_end" | "tax_calendar" | "settings" | "display";
+export type SimpleMenuKey = "home" | "record" | "evidence" | "statements" | "consult" | "month_end" | "tax_calendar" | "settings" | "display";
 
 export type SimpleMenuItem = {
   key: SimpleMenuKey;
@@ -11,8 +11,8 @@ export type SimpleMenuItem = {
   /** 名前の下に小さく出す補足 */
   note?: string;
   path: string;
-  /** 右に出す件数（src/lib/simple/tasks.ts の SimpleWork のどれか） */
-  badge?: "reviewJournals" | "receipts" | "statementLines";
+  /** 右に出す件数（src/lib/simple/tasks.ts の SimpleWork のどれか。consult は税理士の返事の数） */
+  badge?: "reviewJournals" | "receipts" | "statementLines" | "consult";
   /** 「よく使う」に入れられるか */
   pinnable?: boolean;
 };
@@ -25,6 +25,7 @@ export const SIMPLE_MENU: { label: string; items: SimpleMenuItem[] }[] = [
       { key: "record", label: "お金の記録", note: "自動で仕訳", path: "/journals", badge: "reviewJournals", pinnable: true },
       { key: "evidence", label: "証拠書類を確かめる", path: "/documents?tab=received", badge: "receipts", pinnable: true },
       { key: "statements", label: "銀行・カード明細", path: "/documents?tab=statements", badge: "statementLines", pinnable: true },
+      { key: "consult", label: "AI経理相談", path: "/consult", badge: "consult", pinnable: true },
     ],
   },
   {
@@ -64,6 +65,8 @@ export function activeSimpleMenu(pathname: string, tab: string | null): SimpleMe
       return "evidence";
     case "card-transactions":
       return "statements";
+    case "consult":
+      return "consult";
     case "month-end":
     case "income":
       return "month_end";

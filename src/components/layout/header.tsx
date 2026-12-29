@@ -19,6 +19,8 @@ const pageTitles: Record<string, string> = {
   "/dashboard": "ダッシュボード",
   "/clients": "顧問先管理",
   "/firms": "税理士事務所管理",
+  "/ai-usage": "AIの利用状況",
+  "/consult-reviews": "顧問先からの質問",
   "/settings": "マイアカウント",
 };
 
@@ -51,6 +53,7 @@ const clientSubPageTitles: Record<string, string> = {
   "month-end": "月末のまとめ",
   income: "今月の収支",
   "tax-calendar": "税務カレンダー",
+  consult: "AI経理相談",
 };
 
 function getPageTitle(pathname: string): string {

@@ -32,7 +32,7 @@ describe("機能を探す", () => {
 
   it("顧問先を選んでいないときは全体の画面だけ", () => {
     expect(labels("仕訳", { inClient: false })).toEqual([]);
-    expect(labels("顧問先", { inClient: false })).toEqual(["顧問先一覧"]);
+    expect(labels("顧問先", { inClient: false })).toEqual(["顧問先一覧", "顧問先からの質問"]);
   });
 
   it("移る先: 顧問先の中の画面は顧問先の ID をつける", () => {

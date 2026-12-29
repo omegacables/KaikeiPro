@@ -1978,6 +1978,173 @@ export interface Database {
         };
         Relationships: [];
       };
+      ai_usage: {
+        Row: {
+          id: string;
+          client_id: string;
+          user_id: string | null;
+          feature: string;
+          model: string;
+          status: "reserved" | "done";
+          input_tokens: number;
+          output_tokens: number;
+          cache_read_tokens: number;
+          cache_write_tokens: number;
+          cost_usd: number;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          user_id?: string | null;
+          feature?: string;
+          model: string;
+          status?: "reserved" | "done";
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_read_tokens?: number;
+          cache_write_tokens?: number;
+          cost_usd?: number;
+          created_at?: string;
+        };
+        Update: {
+          client_id?: string;
+          user_id?: string | null;
+          feature?: string;
+          model?: string;
+          status?: "reserved" | "done";
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_read_tokens?: number;
+          cache_write_tokens?: number;
+          cost_usd?: number;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      ai_usage_limits: {
+        Row: {
+          client_id: string;
+          monthly_limit_usd: number;
+          updated_by: string | null;
+          updated_at: string;
+        };
+        Insert: {
+          client_id: string;
+          monthly_limit_usd: number;
+          updated_by?: string | null;
+          updated_at?: string;
+        };
+        Update: {
+          client_id?: string;
+          monthly_limit_usd?: number;
+          updated_by?: string | null;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      ai_consult_threads: {
+        Row: {
+          id: string;
+          client_id: string;
+          created_by: string;
+          title: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          created_by: string;
+          title: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          client_id?: string;
+          created_by?: string;
+          title?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      ai_consult_messages: {
+        Row: {
+          id: string;
+          thread_id: string;
+          role: "user" | "assistant" | "advisor";
+          content: string;
+          author_name: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          thread_id: string;
+          role: "user" | "assistant" | "advisor";
+          content: string;
+          author_name?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          thread_id?: string;
+          role?: "user" | "assistant" | "advisor";
+          content?: string;
+          author_name?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      ai_consult_reviews: {
+        Row: {
+          id: string;
+          client_id: string;
+          thread_id: string;
+          message_id: string;
+          asked_by: string;
+          question: string;
+          draft: string;
+          status: "draft" | "pending" | "answered";
+          answer: string | null;
+          answered_by: string | null;
+          sent_at: string | null;
+          answered_at: string | null;
+          seen_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          thread_id: string;
+          message_id: string;
+          asked_by: string;
+          question: string;
+          draft: string;
+          status?: "draft" | "pending" | "answered";
+          answer?: string | null;
+          answered_by?: string | null;
+          sent_at?: string | null;
+          answered_at?: string | null;
+          seen_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          client_id?: string;
+          thread_id?: string;
+          message_id?: string;
+          asked_by?: string;
+          question?: string;
+          draft?: string;
+          status?: "draft" | "pending" | "answered";
+          answer?: string | null;
+          answered_by?: string | null;
+          sent_at?: string | null;
+          answered_at?: string | null;
+          seen_at?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
       ai_inbox_items: {
         Row: {
           id: string;
@@ -2717,6 +2884,14 @@ export interface Database {
     };
     Views: {};
     Functions: {
+      ai_usage_month: {
+        Args: { p_client?: string };
+        Returns: { client_id: string; used_usd: number; limit_usd: number; questions: number; input_tokens: number; output_tokens: number }[];
+      };
+      reserve_ai_usage: {
+        Args: { p_client: string; p_user: string; p_model: string; p_want: number; p_min: number };
+        Returns: { usage_id: string; granted_usd: number }[];
+      };
       api_key_hit: {
         Args: { p_key_id: string; p_limit: number };
         Returns: boolean;

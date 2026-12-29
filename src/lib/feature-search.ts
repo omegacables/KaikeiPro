@@ -39,6 +39,8 @@ export const FEATURES: Feature[] = [
   { label: "入金消込", reading: "にゅうきんけしこみ", path: "/payments", where: D, keywords: ["入金", "消込", "売掛金の回収", "未入金"] },
   { label: "カード取引", reading: "かーどとりひき", path: "/card-transactions", where: D, keywords: ["クレジットカード", "カード", "引き落とし"] },
 
+  { label: "AI経理相談", reading: "えーあいけいりそうだん", path: "/consult", where: D, audience: "client", keywords: ["相談", "質問", "AI", "税理士に聞く", "経費", "チャット", "利用率"] },
+
   // 画面そのもの（中のタブをまとめた入口）
   { label: "帳簿閲覧", reading: "ちょうぼえつらん", path: "/ledgers", where: B, keywords: ["帳簿", "元帳", "出納帳", "台帳"] },
   { label: "試算表・財務諸表", reading: "しさんひょうざいむしょひょう", path: "/statements", where: B, keywords: ["財務諸表", "決算書", "レポート"] },
@@ -103,6 +105,8 @@ export const FEATURES: Feature[] = [
   // 口座・カードの連携の欄は画面で出していない（settings/page.tsx の「一旦非表示」）。出すようにしたら、ここの言葉も戻す
   { label: "外部連携", reading: "がいぶれんけい", path: "~/settings?tab=integrations", where: "マイアカウント", keywords: ["Raqto", "Raqto連携", "連携"] },
   { label: "セキュリティ", reading: "せきゅりてぃ", path: "~/settings?tab=security", where: "マイアカウント", keywords: ["パスワード変更", "二要素認証"] },
+  { label: "顧問先からの質問", reading: "こもんさきからのしつもん", path: "~/consult-reviews", where: "全体", audience: "staff", keywords: ["AI経理相談", "質問", "返事", "確認"] },
+  { label: "AIの利用状況", reading: "えーあいのりようじょうきょう", path: "~/ai-usage", where: "全体", audience: "super_admin", keywords: ["トークン", "利用率", "上限", "枠", "AI"] },
   { label: "税理士事務所管理", reading: "ぜいりしじむしょかんり", path: "~/firms", where: "全体", audience: "super_admin", keywords: ["事務所の追加", "事務所アカウント"] },
 ];
 
