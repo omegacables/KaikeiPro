@@ -109,6 +109,10 @@ export function moneyChange(p: { account: string; from: string | null; to: Payme
   return { to: target, reason: "change" };
 }
 
+/** 会社・店・団体の名前か（「人物は銀行振込」のような条件に、会社や店を混ぜないため） */
+export const isOrganizationName = (name: string): boolean =>
+  /株式会社|有限会社|合同会社|合資会社|合名会社|法人|組合|協会|協議会|事務所|\([株有同]\)|[㈱㈲]|銀行|信用金庫|役所|役場|病院|クリニック|商店|商会|工房|工業|店$|[A-Za-z]{3,}.*\b(inc|llc|ltd|corp|corporation|limited|co)\b/i.test(name.normalize("NFKC")) || /[㈱㈲]/.test(name);
+
 // お金の側に使う科目（この行が1つに決まるときだけ、仕訳を直す）
 const MONEY_ACCOUNT = /^(現金|小口現金|.*預金|未払金|買掛金|未払費用|売掛金|役員借入金|事業主借|立替金)$/;
 
@@ -137,7 +141,6 @@ export function planPaymentChange(p: {
     if (p.waiting) return plan("make", "仕訳を作ります");
     return p.from === p.to ? plan("none", "変わりません") : plan("label", "表示だけ直します（仕訳はまだありません）");
   }
-  if (p.journals.some((j) => j.settled)) return p.from === p.to ? plan("none", "変わりません") : plan("blocked", "通帳・カードの明細とつながっているため、直せません");
   const edits: PaymentPlan["edits"] = [];
   let why = "仕訳はそのままです";
   for (const j of p.journals) {
@@ -152,7 +155,10 @@ export function planPaymentChange(p: {
     else if (c.reason === "advance") why = "仕訳はそのままです（社長などの立替のため）";
     else if (c.reason === "open") why = p.issued ? "仕訳はそのままです（まだ入金の記録が無いため）" : "仕訳はそのままです（支払いの記録がまだ無いため）";
   }
-  if (edits.some((e) => p.journals.find((j) => j.id === e.entryId)?.locked)) return plan("blocked", "締めた年度の仕訳なので、直せません");
+  const touched = p.journals.filter((j) => edits.some((e) => e.entryId === j.id));
+  // 仕訳を直さずに済むとき（表示だけ違っていたとき）は、明細とつながっていても・締めた年度でも直せる
+  if (touched.some((j) => j.settled)) return plan("blocked", "通帳・カードの明細とつながっているため、直せません");
+  if (touched.some((j) => j.locked)) return plan("blocked", "締めた年度の仕訳なので、直せません");
   if (edits.length) return plan("journal", `仕訳も直します（${edits[0].from} → ${edits[0].to}）`, edits);
   return p.from === p.to ? plan("none", "変わりません") : plan("label", why);
 }

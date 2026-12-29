@@ -12,8 +12,9 @@ import { assertClientWriter } from "@/lib/authz";
 import { fetchAllRows } from "@/lib/fetch-all";
 import { callGemini, extractJson, getGeminiModel, INJECTION_GUARD } from "@/lib/gemini";
 import { chunk } from "@/lib/inbox";
-import { isPaymentMethod, planPaymentChange, relabelDescription, type PaymentMethod, type PaymentPlan } from "@/lib/payment-method";
+import { isOrganizationName, isPaymentMethod, planPaymentChange, relabelDescription, type PaymentMethod, type PaymentPlan } from "@/lib/payment-method";
 import { autoSettle } from "@/lib/settlement-store";
+import { settleWaitingReceipts } from "@/lib/waiting-receipts";
 import { ENTRY_COLUMNS, isStatement, toLines, type EntryRow, type Page } from "@/lib/settlement-write";
 import { createAdminSupabaseClient } from "@/lib/supabase";
 import type { Json } from "@/types/database";
@@ -42,6 +43,8 @@ export type PaymentProposal = {
 };
 export type PaymentApplied = {
   changed: number;
+  /** 先に届いていた明細の仕訳とつないだ書類（changed に含む） */
+  matched: number;
   /** これから仕訳を作る書類（数件ずつ、画面から作る） */
   pending: { id: string; name: string }[];
   skipped: { name: string; reason: string }[];
@@ -138,7 +141,7 @@ export async function proposePaymentChanges(clientId: string, text: string): Pro
       ].join("|")
     );
     const model = getGeminiModel("text");
-    type Ai = { changes?: { no?: unknown; method?: unknown }[]; company_paid?: unknown; question?: unknown };
+    type Ai = { rules?: { rule?: unknown; method?: unknown; person_only?: unknown }[]; changes?: { no?: unknown; rule?: unknown; sure?: unknown }[]; company_paid?: unknown; question?: unknown };
     const answers: Ai[] = [];
     for (const group of chunk(chunk(lines, PER_CALL), 4)) {
       answers.push(
@@ -159,11 +162,12 @@ ${part.join("\n")}
 cash=現金、card=クレジットカード・デビットカード、e_money=電子マネー・交通系IC・コード決済、bank_transfer=銀行振込・口座振替
 
 ## 返し方（JSONだけ）
-{"changes":[{"no":番号,"method":"cash|card|e_money|bank_transfer"}],"company_paid":true または false,"question":"利用者に聞き返すこと。無ければ null"}
+{"rules":[{"rule":条件の番号（1から）,"condition":"利用者の文にある条件（文の言葉のまま）","method":"cash|card|e_money|bank_transfer","person_only":人の名前だけに当てはまる条件なら true}],"changes":[{"no":書類の番号,"rule":当てはまった条件の番号,"sure":その条件に当てはまるとはっきり言えるなら true、少しでも迷うなら false}],"company_paid":true または false,"question":"利用者に聞き返すこと。無ければ null"}
 
 ## 決まり
+- 先に、利用者の文にある条件を rules に書き出す。文に無い条件を足さない。どの条件にも当てはまらない書類は changes に入れない
 - 文に書かれた条件に当てはまると、はっきり言える書類だけを入れる。迷うものは入れない。文に書かれていない種類の書類は入れない
-- 「人物」「個人」は、相手が会社や店ではなく人の名前のもの。「オンライン」「ネット」は、インターネットのサービス・通信販売（クラウド・サーバー・ドメイン・アプリの利用料など）
+- 「人物」「個人」は、相手が人の名前のもの。会社・店・団体の名前は「人物」ではない（紙や部品などの物を売る会社は「人物」でも「オンライン」でもない）。「オンライン」「ネット」は、インターネットのサービス・通信販売（クラウド・サーバー・ドメイン・アプリの利用料など）
 - 特定の相手・日付・金額・今の支払方法が書かれていれば、それに合う書類だけ
 - 「自社が発行」の書類は、利用者が入金や自社の請求書のことを言っているときだけ入れる
 - 今の支払方法と同じでも、当てはまるなら入れてよい
@@ -180,14 +184,16 @@ cash=現金、card=クレジットカード・デビットカード、e_money=�
     const plan = await planner(db, clientId);
     const seen = new Set<number>();
     const rows: PaymentProposalRow[] = [];
-    for (const c of answers.flatMap((a) => (Array.isArray(a.changes) ? a.changes : []))) {
-      const no = Number(c.no);
+    const picks = answers.flatMap((a) => (Array.isArray(a.changes) ? a.changes : []).map((c) => ({ no: Number(c.no), sure: c.sure === true, rule: a.rules?.find((r) => Number(r.rule) === Number(c.rule)) })));
+    for (const { no, sure, rule } of picks) {
       const d = docs[no - 1];
-      if (!d || !isPaymentMethod(c.method) || seen.has(no)) continue;
+      const to = rule?.method;
+      // 迷ったもの・条件と結び付かないもの・「人物」の条件に入った会社や店は、直す候補にしない
+      if (!d || !sure || !isPaymentMethod(to) || seen.has(no) || (rule?.person_only === true && isOrganizationName(vendorOf(d)))) continue;
       seen.add(no);
-      const p = plan(d, c.method, companyPaid);
+      const p = plan(d, to, companyPaid);
       if (p.kind === "none") continue;
-      rows.push({ receiptId: d.id, date: d.ocr_result?.date ?? null, vendor: vendorOf(d), amount: amountOf(d), from: isPaymentMethod(d.payment_method) ? d.payment_method : null, to: c.method, kind: p.kind, note: p.note });
+      rows.push({ receiptId: d.id, date: d.ocr_result?.date ?? null, vendor: vendorOf(d), amount: amountOf(d), from: isPaymentMethod(d.payment_method) ? d.payment_method : null, to, kind: p.kind, note: p.note });
     }
     rows.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
     const question = answers.map((a) => (typeof a.question === "string" ? a.question.trim() : "")).find((q) => q && q !== "null");
@@ -209,10 +215,24 @@ export async function applyPaymentChanges(clientId: string, changes: PaymentChan
     if (error) throw new Error("勘定科目を読み込めませんでした。もう一度押してください");
     const accountId = (name: string) => (accounts?.find((a) => a.name === name && a.client_id) ?? accounts?.find((a) => a.name === name))?.id as string | undefined;
 
-    const out: PaymentApplied = { changed: 0, pending: [], skipped: [] };
+    const out: PaymentApplied = { changed: 0, matched: 0, pending: [], skipped: [] };
     const touched: string[] = [];
+    // 待っていた書類の支払いが、もう明細で仕訳になっていれば、新しく作らずにつなぐ（二重にしない）。現金・電子マネーは明細に1件ずつ出ない
+    const byStatement = docs.filter((d) => d.entries.length === 0 && d.ocr_result?.payment_wait === true && ["bank_transfer", "card"].includes(wanted.get(d.id) as string)).map((d) => d.id);
+    const matched = new Set<string>();
+    if (byStatement.length) {
+      await settleWaitingReceipts(db, clientId, { receiptIds: byStatement });
+      const { data: now, error: readError } = await db.from("receipts").select("id").eq("client_id", clientId).eq("status", "journalized").in("id", byStatement);
+      if (readError) throw new Error("書類を読み込めませんでした。もう一度押してください");
+      for (const r of now ?? []) matched.add(r.id);
+    }
     for (const d of docs) {
       const to = wanted.get(d.id) as PaymentMethod;
+      if (matched.has(d.id)) {
+        out.changed++;
+        out.matched++;
+        continue;
+      }
       const name = `${d.ocr_result?.date ?? "日付なし"} ${vendorOf(d)}`;
       try {
         const p = plan(d, to, companyPaid);

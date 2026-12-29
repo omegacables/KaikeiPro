@@ -20,15 +20,17 @@ import { cn, formatCurrency } from "@/lib/utils";
 const PER_APPLY = 25;
 /** 待っている書類を一度に出す件数 */
 const STEP = 5;
+/** スマホの幅では、相手の名前の下にまとめて出す列 */
+const WIDE = ["日付", "支払方法", "仕訳"];
 const OFFLINE = "通信できませんでした。もう一度押してください";
 
 const field = "min-h-10 border border-muted-foreground bg-card px-4 text-ui-body text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary disabled:opacity-60 pointer-coarse:min-h-12";
 
-type Outcome = { changed: number; made: number; review: number; notMade: number; skipped: { name: string; reason: string }[]; error: string | null };
+type Outcome = { changed: number; matched: number; made: number; review: number; notMade: number; skipped: { name: string; reason: string }[]; error: string | null };
 
 /** 支払方法を直し、待っていた書類は仕訳まで作る */
 async function changePayments(clientId: string, changes: PaymentChange[], companyPaid: boolean, onProgress: (text: string) => void): Promise<Outcome> {
-  const out: Outcome = { changed: 0, made: 0, review: 0, notMade: 0, skipped: [], error: null };
+  const out: Outcome = { changed: 0, matched: 0, made: 0, review: 0, notMade: 0, skipped: [], error: null };
   const pending: { id: string; name: string }[] = [];
   for (const part of chunk(changes, PER_APPLY)) {
     if (changes.length > PER_APPLY) onProgress(`直しています…（${out.changed + out.skipped.length}／${changes.length}件）`);
@@ -38,6 +40,7 @@ async function changePayments(clientId: string, changes: PaymentChange[], compan
       break;
     }
     out.changed += r.data.changed;
+    out.matched += r.data.matched;
     out.skipped.push(...r.data.skipped);
     pending.push(...r.data.pending);
   }
@@ -60,6 +63,7 @@ async function changePayments(clientId: string, changes: PaymentChange[], compan
 function outcomeText(o: Outcome): string {
   return [
     o.changed ? `${o.changed}件の支払方法を直しました。` : "直した書類はありません。",
+    o.matched ? `${o.matched}件は、先に届いている通帳・カードの明細の仕訳とつなぎました。` : "",
     o.made ? `${o.made}件は仕訳にしました。` : "",
     o.review ? `${o.review}件は、確かめたいことがあるので要確認ボックスに入れました。` : "",
     o.notMade ? `${o.notMade}件は仕訳を作れませんでした。書類を開いて「仕訳提案を生成」を押してください。` : "",
@@ -141,38 +145,36 @@ export function WaitingList({ clientId, items, canWrite, onOpen, onChanged }: { 
           const [y, m, d] = r.date.split("-").map(Number);
           return (
             <li key={r.id} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 p-4">
-              <div className="min-w-0 flex-1 basis-72">
+              <div className="min-w-0 flex-1 basis-40">
                 <p className="text-ui-note text-muted-foreground tabular-nums">
                   {y && m && d ? `${y}年${m}月${d}日` : "日付なし"}・{r.typeLabel}
                 </p>
                 <p className="font-medium break-words">{r.vendor === "不明" ? "相手の名前が読み取れていません" : r.vendor}</p>
               </div>
-              <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-3">
-                <p className="min-w-28 text-right text-ui-h2 tabular-nums">{r.amount > 0 ? formatCurrency(r.amount) : "金額なし"}</p>
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className={outlineButton} onClick={() => onOpen(r.id)}>
-                    <Eye className="size-5" aria-hidden />
-                    書類を開く
-                  </button>
-                  {canWrite && (
-                    <>
-                      <select
-                        aria-label={`${r.vendor}の支払方法`}
-                        className={field}
-                        value={picked[r.id] ?? ""}
-                        disabled={busy !== null}
-                        onChange={(e) => setPicked((p) => ({ ...p, [r.id]: e.target.value as PaymentMethod | "" }))}
-                      >
-                        <option value="">支払方法を選ぶ</option>
-                        <MethodOptions />
-                      </select>
-                      <button type="button" className={outlineButton} disabled={busy !== null || !picked[r.id]} onClick={() => decide(r.id)}>
-                        {busy?.id === r.id ? <Loader2 className="size-5 animate-spin motion-reduce:animate-none" aria-hidden /> : <Check className="size-5 text-success" aria-hidden />}
-                        {busy?.id === r.id ? busy.text : "仕訳にする"}
-                      </button>
-                    </>
-                  )}
-                </div>
+              <p className="min-w-28 text-right text-ui-h2 tabular-nums">{r.amount > 0 ? formatCurrency(r.amount) : "金額なし"}</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={outlineButton} onClick={() => onOpen(r.id)}>
+                  <Eye className="size-5" aria-hidden />
+                  書類を開く
+                </button>
+                {canWrite && (
+                  <>
+                    <select
+                      aria-label={`${r.vendor}の支払方法`}
+                      className={field}
+                      value={picked[r.id] ?? ""}
+                      disabled={busy !== null}
+                      onChange={(e) => setPicked((p) => ({ ...p, [r.id]: e.target.value as PaymentMethod | "" }))}
+                    >
+                      <option value="">支払方法</option>
+                      <MethodOptions />
+                    </select>
+                    <button type="button" className={outlineButton} disabled={busy !== null || !picked[r.id]} onClick={() => decide(r.id)}>
+                      {busy?.id === r.id ? <Loader2 className="size-5 animate-spin motion-reduce:animate-none" aria-hidden /> : <Check className="size-5 text-success" aria-hidden />}
+                      {busy?.id === r.id ? busy.text : "仕訳にする"}
+                    </button>
+                  </>
+                )}
               </div>
             </li>
           );
@@ -303,8 +305,9 @@ export function BulkPayment({ clientId, onOpen, onChanged }: { clientId: string;
             </p>
             {proposal.limitedTo && <p>書類が多いため、新しいほうから{proposal.limitedTo.toLocaleString()}件の中から探しました。</p>}
           </div>
-          <div className="max-h-[60vh] overflow-auto border-y border-border">
-            <table className="w-full min-w-3xl border-collapse">
+          {/* スマホの表を横に送る全体の決まり（globals.css）は使わず、折り返して1画面に収める */}
+          <div className="isolate max-h-[60vh] overflow-auto border-y border-border">
+            <table className="w-full table-fixed border-collapse max-md:table! max-md:[&_td]:whitespace-normal! md:min-w-3xl md:table-auto">
               <thead className="sticky top-0 z-10 bg-muted text-left">
                 <tr>
                   <th scope="col" className="w-12 px-4 font-medium">
@@ -318,7 +321,7 @@ export function BulkPayment({ clientId, onOpen, onChanged }: { clientId: string;
                     />
                   </th>
                   {["日付", "相手", "金額", "支払方法", "仕訳"].map((h) => (
-                    <th key={h} scope="col" className={cn("h-10 px-4 font-medium whitespace-nowrap", h === "金額" && "text-right")}>
+                    <th key={h} scope="col" className={cn("h-10 px-4 font-medium whitespace-nowrap", h === "金額" && "w-28 text-right md:w-auto", WIDE.includes(h) && "hidden md:table-cell")}>
                       {h}
                     </th>
                   ))}
@@ -337,17 +340,24 @@ export function BulkPayment({ clientId, onOpen, onChanged }: { clientId: string;
                         onChange={() => toggle(r.receiptId)}
                       />
                     </td>
-                    <td className="h-10 px-4 whitespace-nowrap tabular-nums">{r.date?.replaceAll("-", "/") ?? "日付なし"}</td>
-                    <td className="px-4 py-2">
+                    <td className="hidden h-10 px-4 whitespace-nowrap tabular-nums md:table-cell">{r.date?.replaceAll("-", "/") ?? "日付なし"}</td>
+                    <td className="px-4 py-2 md:min-w-48">
                       <button type="button" className={cn(textLink, "text-left break-words")} onClick={() => onOpen(r.receiptId)}>
                         {r.vendor}
                       </button>
+                      <div className="text-ui-note md:hidden [word-break:auto-phrase]">
+                        <p className="tabular-nums">{r.date?.replaceAll("-", "/") ?? "日付なし"}</p>
+                        <p>
+                          {r.from ? PAYMENT_LABELS[r.from] : "未設定"} → <span className="font-medium">{PAYMENT_LABELS[r.to]}</span>
+                        </p>
+                        <p className={cn(r.kind === "blocked" && "text-destructive")}>{r.note}</p>
+                      </div>
                     </td>
                     <td className="px-4 text-right whitespace-nowrap tabular-nums">{r.amount ? formatCurrency(r.amount) : "なし"}</td>
-                    <td className="px-4 whitespace-nowrap">
+                    <td className="hidden px-4 whitespace-nowrap md:table-cell">
                       {r.from ? PAYMENT_LABELS[r.from] : "未設定"} → <span className="font-medium">{PAYMENT_LABELS[r.to]}</span>
                     </td>
-                    <td className={cn("min-w-60 px-4 py-2 [word-break:auto-phrase]", r.kind === "blocked" && "text-destructive")}>{r.note}</td>
+                    <td className={cn("hidden min-w-60 px-4 py-2 md:table-cell [word-break:auto-phrase]", r.kind === "blocked" && "text-destructive")}>{r.note}</td>
                   </tr>
                 ))}
               </tbody>

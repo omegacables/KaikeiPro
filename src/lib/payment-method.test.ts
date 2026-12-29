@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchWaiting, moneyChange, paymentFromStatement, paymentFromText, planPaymentChange, printedPaymentMethod, relabelDescription, waitsForStatement, type StatementMoney, type WaitingDoc } from "./payment-method";
+import { matchWaiting, moneyChange, paymentFromStatement, isOrganizationName, paymentFromText, planPaymentChange, printedPaymentMethod, relabelDescription, waitsForStatement, type StatementMoney, type WaitingDoc } from "./payment-method";
 
 describe("printedPaymentMethod", () => {
   it("書類に書いてある文字があるときだけ使う", () => {
@@ -111,6 +111,13 @@ describe("paymentFromStatement", () => {
   });
 });
 
+describe("isOrganizationName", () => {
+  it("会社・店の名前と、人の名前を分ける", () => {
+    for (const n of ["株式会社かみや紙業", "㈱みどり", "(株)みどり", "Railway Corporation", "Vercel Inc.", "青空商店", "山田税理士事務所", "うな和名駅店"]) expect(isOrganizationName(n)).toBe(true);
+    for (const n of ["山田太郎", "佐藤花子", "タカハシ ジロウ", "John Smith", "店村太郎"]) expect(isOrganizationName(n)).toBe(false);
+  });
+});
+
 describe("planPaymentChange", () => {
   const J = (account: string, over = {}) => ({ id: "j1", description: null, locked: false, settled: false, lines: [{ accountName: "通信費", debit: 1000, credit: 0 }, { accountName: "仮払消費税", debit: 100, credit: 0 }, { accountName: account, debit: 0, credit: 1100 }], ...over });
   const base = { from: "cash", to: "card" as const, issued: false, documentType: "receipt", waiting: false };
@@ -129,6 +136,7 @@ describe("planPaymentChange", () => {
     expect(planPaymentChange({ ...base, journals: [J("現金", { locked: true })] }).kind).toBe("blocked");
     expect(planPaymentChange({ ...base, journals: [J("現金", { settled: true })] }).kind).toBe("blocked");
     expect(planPaymentChange({ ...base, journals: [J("役員借入金", { locked: true })] }).kind).toBe("label");
+    expect(planPaymentChange({ ...base, to: "bank_transfer", journals: [J("普通預金", { settled: true })] }).kind).toBe("label");
   });
   it("もう同じ支払方法で、仕訳も合っていれば何もしない", () => {
     expect(planPaymentChange({ ...base, from: "card", journals: [J("未払金")] }).kind).toBe("none");
