@@ -23,7 +23,7 @@ export const PAYMENT_SHORT: Record<PaymentMethod, string> = { cash: "現金", ca
 export const isPaymentMethod = (v: unknown): v is PaymentMethod => (PAYMENT_METHODS as readonly unknown[]).includes(v);
 
 export const PAYMENT_WAIT_MESSAGE =
-  "支払方法が書類に書かれていないため、仕訳は作らずに、通帳・カードの明細が届くのを待ちます。支払方法が分かるときは、証憑管理の「明細を待っている書類」で選んでください";
+  "支払方法が書類に書かれていないため、仕訳は作らずに、通帳・カードの明細が届くのを待っています。明細を取り込むと、自動で仕訳になります";
 
 const CASH = /現金|現計|お預|預り|預かり|釣|\bcash\b/i;
 const EVIDENCE: Record<PaymentMethod, RegExp> = {
@@ -107,6 +107,54 @@ export function moneyChange(p: { account: string; from: string | null; to: Payme
   // デビットカードは口座からすぐ引かれる。振込からの変更でなければ、預金のままにする
   if (/預金/.test(p.account) && (p.to === "bank_transfer" || ((p.to === "card" || p.to === "e_money") && p.from !== "bank_transfer"))) return { to: null, reason: "same" };
   return { to: target, reason: "change" };
+}
+
+// お金の側に使う科目（この行が1つに決まるときだけ、仕訳を直す）
+const MONEY_ACCOUNT = /^(現金|小口現金|.*預金|未払金|買掛金|未払費用|売掛金|役員借入金|事業主借|立替金)$/;
+
+export type PaymentJournal = { id: string; description: string | null; /** 締めた年度 */ locked: boolean; /** 通帳・カードの明細とつながっている */ settled: boolean; lines: { accountName: string; debit: number; credit: number }[] };
+
+export type PaymentPlan = {
+  /** none: 直す所が無い / label: 支払方法の表示だけ / journal: 仕訳も直す / make: 待っていた書類の仕訳を作る / blocked: 直せない */
+  kind: "none" | "label" | "journal" | "make" | "blocked";
+  note: string;
+  edits: { entryId: string; lineIndex: number; from: string; to: string }[];
+};
+
+/** 1件の書類の支払方法を直すと、仕訳をどうするか。画面の「変更前・変更後」の表と、実際に直す処理の両方で使う */
+export function planPaymentChange(p: {
+  from: string | null;
+  to: PaymentMethod;
+  issued: boolean;
+  documentType: string | null;
+  /** 明細を待っている（仕訳はまだ無い） */
+  waiting: boolean;
+  journals: PaymentJournal[];
+  companyPaid?: boolean;
+}): PaymentPlan {
+  const plan = (kind: PaymentPlan["kind"], note: string, edits: PaymentPlan["edits"] = []): PaymentPlan => ({ kind, note, edits });
+  if (p.journals.length === 0) {
+    if (p.waiting) return plan("make", "仕訳を作ります");
+    return p.from === p.to ? plan("none", "変わりません") : plan("label", "表示だけ直します（仕訳はまだありません）");
+  }
+  if (p.journals.some((j) => j.settled)) return p.from === p.to ? plan("none", "変わりません") : plan("blocked", "通帳・カードの明細とつながっているため、直せません");
+  const edits: PaymentPlan["edits"] = [];
+  let why = "仕訳はそのままです";
+  for (const j of p.journals) {
+    const side = j.lines.map((l, i) => ({ l, i })).filter(({ l }) => (p.issued ? l.debit : l.credit) > 0 && MONEY_ACCOUNT.test(l.accountName));
+    if (side.length !== 1) {
+      why = "仕訳はそのままです（お金の行が1つに決まらないため）";
+      continue;
+    }
+    const { l, i } = side[0];
+    const c = moneyChange({ account: l.accountName, from: p.from, to: p.to, documentType: p.documentType, companyPaid: p.companyPaid, issued: p.issued });
+    if (c.to) edits.push({ entryId: j.id, lineIndex: i, from: l.accountName, to: c.to });
+    else if (c.reason === "advance") why = "仕訳はそのままです（社長などの立替のため）";
+    else if (c.reason === "open") why = p.issued ? "仕訳はそのままです（まだ入金の記録が無いため）" : "仕訳はそのままです（支払いの記録がまだ無いため）";
+  }
+  if (edits.some((e) => p.journals.find((j) => j.id === e.entryId)?.locked)) return plan("blocked", "締めた年度の仕訳なので、直せません");
+  if (edits.length) return plan("journal", `仕訳も直します（${edits[0].from} → ${edits[0].to}）`, edits);
+  return p.from === p.to ? plan("none", "変わりません") : plan("label", why);
 }
 
 /** 摘要の末尾の（現金）（カード）などを、新しい支払方法に合わせる。付いていなければ触らない */

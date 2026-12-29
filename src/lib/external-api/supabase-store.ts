@@ -7,6 +7,7 @@
  */
 
 import { createAdminSupabaseClient } from "@/lib/supabase";
+import type { Json } from "@/types/database";
 import { supabaseReceiptIO } from "@/lib/receipt-upload";
 import { ApiError, type ApiContext, type ExternalApiStore, type JournalSummary } from "./core";
 
@@ -121,10 +122,20 @@ export function createSupabaseStore(ctx: ApiContext): ExternalApiStore {
       }
       return { id: created!.id };
     },
-    async markReceiptJournalized(clientId, receiptId, userId) {
+    async markReceiptJournalized(clientId, receiptId, userId, { notCash }) {
+      const { data: r } = await db.from("receipts").select("payment_method, ocr_result").eq("id", receiptId).eq("client_id", clientId).maybeSingle();
+      const ocr = (r?.ocr_result ?? null) as Record<string, Json> | null;
+      const clear = notCash && r?.payment_method === "cash";
       await db
         .from("receipts")
-        .update({ status: "journalized", reviewed_at: new Date().toISOString(), reviewed_by: userId })
+        .update({
+          status: "journalized",
+          reviewed_at: new Date().toISOString(),
+          reviewed_by: userId,
+          ...(clear ? { payment_method: null } : {}),
+          // 送り手の仕訳が届いたので、明細はもう待たない
+          ...(ocr && (clear || ocr.payment_wait) ? { ocr_result: { ...ocr, payment_wait: undefined, ...(clear ? { payment_method: null } : {}) } as Json } : {}),
+        })
         .eq("id", receiptId)
         .eq("client_id", clientId);
     },

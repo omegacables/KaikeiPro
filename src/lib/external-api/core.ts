@@ -96,7 +96,8 @@ export interface ExternalApiStore {
   receiptExists(clientId: string, receiptId: string): Promise<boolean>;
   /** 仕訳と明細を作る。(client_id, external_id) が既にあれば "conflict" */
   insertJournal(entry: JournalEntryInsert, lines: NewJournalLine[]): Promise<{ id: string } | "conflict">;
-  markReceiptJournalized(clientId: string, receiptId: string, userId: string): Promise<void>;
+  /** notCash: 仕訳で現金を使っていない。支払方法が「現金」になっていたら空にする（立替などを「現金」と見せない） */
+  markReceiptJournalized(clientId: string, receiptId: string, userId: string, opts: { notCash: boolean }): Promise<void>;
   receiptIO: ReceiptUploadIO;
 }
 
@@ -316,7 +317,10 @@ export async function createJournalFromApi(store: ExternalApiStore, ctx: ApiCont
     return { status: 200, body: journalResponse(again, true) };
   }
 
-  if (receiptId) await store.markReceiptJournalized(ctx.clientId, receiptId, ctx.userId);
+  if (receiptId) {
+    const nameById = new Map(accounts.map((a) => [a.id, a.name]));
+    await store.markReceiptJournalized(ctx.clientId, receiptId, ctx.userId, { notCash: !lines.some((l) => /現金/.test(nameById.get(l.account_id) ?? "")) });
+  }
 
   const saved = await store.findJournalByExternalId(ctx.clientId, externalId);
   return {

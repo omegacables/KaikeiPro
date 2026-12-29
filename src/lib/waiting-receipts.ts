@@ -126,7 +126,8 @@ async function adopt(db: Db, clientId: string, row: Row, doc: WaitingDoc, money:
 
 /** 書類からAIが考えた費用の行。迷い・食い違いがあれば null */
 async function linesFromReceipt(db: Db, clientId: string, row: Row, doc: WaitingDoc, amount: number): Promise<Record<string, unknown>[] | null> {
-  if (documentReviewReasons(row.ocr_result).length > 0) return null;
+  // 人が「これでよい」を押した書類は、読みにくいところを確かめ終わっている
+  if (!(row.ocr_result as { reviewed_at?: string }).reviewed_at && documentReviewReasons(row.ocr_result).length > 0) return null;
   // ai-journal は突き合わせ（settlement-store）を使うので、ここで読み込む
   const { generateJournalSuggestion } = await import("@/actions/ai-journal");
   const s = await generateJournalSuggestion(row.id, null, { suggestOnly: true });

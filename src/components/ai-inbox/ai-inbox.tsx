@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BorderBeam } from "border-beam";
-import { Upload, Camera, Check, AlertTriangle, FileText, FileSpreadsheet, MessageCircleQuestion, Inbox, ChevronRight, X, History } from "lucide-react";
+import { Upload, Camera, Check, Clock, AlertTriangle, FileText, FileSpreadsheet, MessageCircleQuestion, Inbox, ChevronRight, X, History } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { cn, formatCurrency } from "@/lib/utils";
 import { getReceiptThumbnailUrls } from "@/actions/receipt-storage";
@@ -297,17 +297,21 @@ export function AiInbox({
     patch(q.id, { busyText: undefined });
     const review = results.filter((r) => r.itemId).length;
     const made = results.filter((r) => r.journalEntryId).length;
+    const waiting = results.filter((r) => r.waiting && !r.itemId).length;
+    const waitText = waiting > 0 ? `${results.length > 1 ? `${waiting}件は` : ""}支払方法が書かれていないので、仕訳はまだ作っていません。通帳・カードの明細を入れると自動で仕訳になります。支払方法が分かるときは、証憑管理の「明細を待っている書類」で選んでください。` : "";
     patch(q.id, {
       stage: review > 0 ? "review" : "done",
       results,
       message:
         results.length > 1
-          ? `${results.length}件の証憑を読み取りました。${made > review ? `${made - review}件は仕訳にして処理済みにしました。` : ""}${review > 0 ? `${review}件は右の要確認ボックスから答えてください。` : ""}`
+          ? `${results.length}件の証憑を読み取りました。${made > review ? `${made - review}件は仕訳にして処理済みにしました。` : ""}${review > 0 ? `${review}件は右の要確認ボックスから答えてください。` : ""}${waitText}`
           : review > 0
             ? "確認したいことがあります。右の要確認ボックスから答えてください。"
             : made > 0
               ? "仕訳にして、処理済みにしました。"
-              : "読み取りました。仕訳にする書類ではないため、仕訳は作っていません（証憑管理に保存しました）。",
+              : waiting > 0
+                ? `読み取りました。${waitText}`
+                : "読み取りました。仕訳にする書類ではないため、仕訳は作っていません（証憑管理に保存しました）。",
     });
   };
 
@@ -670,11 +674,12 @@ function QueueRow({ q, onOpenItem, onChoose }: { q: QueueItem; onOpenItem: (item
             <ul className="mt-1.5 space-y-1">
               {q.results.map((r) => (
                 <li key={r.receiptId} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
-                  {r.itemId ? <AlertTriangle className="size-3.5 text-warning" /> : r.journalEntryId ? <Check className="size-3.5 text-success" /> : <X className="size-3.5 text-muted-foreground" />}
+                  {r.itemId ? <AlertTriangle className="size-3.5 text-warning" /> : r.journalEntryId ? <Check className="size-3.5 text-success" /> : r.waiting ? <Clock className="size-3.5 text-muted-foreground" /> : <X className="size-3.5 text-muted-foreground" />}
                   <span className="text-muted-foreground">{r.date ?? "日付不明"}</span>
                   <span className="text-foreground">{r.vendor ?? "支払先不明"}</span>
                   {r.amount != null && <span className="font-mono">{formatCurrency(r.amount)}</span>}
                   {r.account && <span className="text-muted-foreground">→ {r.account}</span>}
+                  {r.waiting && <span className="text-muted-foreground">明細待ち</span>}
                   {r.itemId && (
                     <button onClick={() => onOpenItem(r.itemId!)} className="rounded-full bg-warning/15 px-2 py-0.5 text-xs font-bold text-warning hover:bg-warning/25">
                       {r.reasonTitle ?? "要確認"}に答える

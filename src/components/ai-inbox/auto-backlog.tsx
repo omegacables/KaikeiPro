@@ -45,7 +45,7 @@ export function AutoBacklog({ clientId, version, onProcessed }: { clientId: stri
       return;
     }
     const total = t.statements.length + t.receipts.length;
-    const sum = { confirmed: 0, review: 0, duplicates: 0, held: 0, other: 0 };
+    const sum = { confirmed: 0, review: 0, duplicates: 0, held: 0, waiting: 0, other: 0 };
     const errors: string[] = [];
     let at = 0;
     const jobs = [
@@ -60,6 +60,7 @@ export function AutoBacklog({ clientId, version, onProcessed }: { clientId: stri
         const r = await runStuckDocument(s.id, s.name, (_, x) => say(x));
         sum.confirmed += r.confirmed;
         sum.review += r.review;
+        sum.waiting += r.waiting;
         sum.other += r.other;
       }),
     ];
@@ -86,6 +87,7 @@ export function AutoBacklog({ clientId, version, onProcessed }: { clientId: stri
           sum.review ? `${sum.review}件は要確認ボックスで教えてください` : null,
           sum.duplicates ? `${sum.duplicates}件は重なっていた取引なので除きました` : null,
           sum.held ? `${sum.held}件は仕訳にしていません（証憑管理の明細書で理由を確かめてください）` : null,
+          sum.waiting ? `${sum.waiting}件は支払方法が書かれていないので、通帳・カードの明細を待ちます` : null,
           sum.other ? `${sum.other}件は取引の書類ではないため、証憑として保存しました` : null,
         ]
           .filter(Boolean)

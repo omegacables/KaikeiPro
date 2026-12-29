@@ -127,6 +127,11 @@ describe("reviewQuestionFor", () => {
   it("問題が無ければ聞かない", () => {
     expect(reviewQuestionFor({ ...base, ocr: { amount_total: 1000, confidence: 0.95, legibility: "clear" }, journal: journal() })).toBeNull();
   });
+  it("明細を待っている書類は、読めていれば何も聞かない。読みにくければ聞く", () => {
+    const ocr = { date: "2026-10-01", amount_total: 1000, confidence: 0.95, legibility: "clear" as const, document_type: "receipt", payment_wait: true };
+    expect(reviewQuestionFor({ ...base, ocr, journal: null })).toBeNull();
+    expect(reviewQuestionFor({ ...base, ocr: { ...ocr, handwritten: true }, journal: null })?.title).toBe("手書きの確認");
+  });
 });
 
 describe("friendlyActionError", () => {

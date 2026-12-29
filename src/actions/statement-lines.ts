@@ -579,13 +579,15 @@ export async function listAutoTargets(clientId: string): Promise<AutoTargets> {
   const name = (r: R) => r.original_filename ?? "名前のないファイル";
   // いま読み取っている途中のものに手を出さない（10分たっても終わっていなければ止まっている）
   const stuck = (r: R) => Date.now() - new Date(r.uploaded_at).getTime() > 10 * 60 * 1000;
+  // 外部連携（Macの自動仕訳など）で届いた証憑は、送り手が仕訳も送ってくる。ここで先に仕訳を作ると二重になる
+  const sentByApi = (r: R) => r.ocr_result?.source === "api";
   const photos = new Set<string>();
   return {
     statements: receipts
       .filter((r) => readable(r) && r.document_type === "statement" && (waiting.has(r.id) || (!withLines.has(r.id) && stuck(r))))
       .map((r) => ({ id: r.id, name: name(r), hasLines: withLines.has(r.id) })),
     receipts: receipts
-      .filter((r) => readable(r) && r.document_type !== "statement" && stuck(r) && (r.status === "uploaded" || r.status === "processing" || r.ocr_result?.journal_pending === true))
+      .filter((r) => readable(r) && r.document_type !== "statement" && !sentByApi(r) && stuck(r) && (r.status === "uploaded" || r.status === "processing" || r.ocr_result?.journal_pending === true))
       // 1枚の写真から分けた証憑は、写真ごとに1回
       .filter((r) => !photos.has(r.image_path) && photos.add(r.image_path))
       .map((r) => ({ id: r.id, name: name(r) })),

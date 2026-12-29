@@ -559,6 +559,8 @@ export async function updateOcrResult(
       ocr_result: merged as unknown as import("@/types/database").Json,
     })
     .eq("id", receiptId);
+  // 明細を待っている書類の日付・金額・相手が直ったら、届いている明細と組めるかもう一度見る
+  if (merged.payment_wait) await settleWaitingReceipts(supabase, await resolveClientIdForRecord("receipts", receiptId), { receiptIds: [receiptId] });
 
   return merged;
 }

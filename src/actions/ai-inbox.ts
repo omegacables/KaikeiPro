@@ -35,6 +35,8 @@ import { splitConsumptionTax } from "@/lib/bank-reference";
 import { usesTaxAccounts } from "@/lib/uses-tax-accounts";
 import { payeeKey } from "@/lib/statement-lines";
 import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
+import { isPaymentMethod, PAYMENT_WAIT_MESSAGE } from "@/lib/payment-method";
+import { settleWaitingReceipts } from "@/lib/waiting-receipts";
 import type { OcrResult } from "@/types/index";
 import type { Json } from "@/types/database";
 
@@ -114,6 +116,8 @@ export type InboxReceiptResult = {
   /** 要確認ボックスに入れたもの */
   itemId: string | null;
   reasonTitle: string | null;
+  /** 支払方法が書かれていないので、仕訳を作らずに通帳・カードの明細を待っている */
+  waiting: boolean;
 };
 
 type EntryWithLines = {
@@ -255,6 +259,7 @@ async function finishInboxReceiptImpl(receiptId: string, fileName: string, ocrFa
       account: main?.accountName ?? null,
       itemId,
       reasonTitle: q?.title ?? null,
+      waiting: !e && ocr?.payment_wait === true,
     });
   }
   return out;
@@ -615,9 +620,12 @@ async function applyOcrFix(db: Db, receiptId: string, f: NonNullable<AiAnswer["o
   if (f.vendor_name) fix.vendor_name = String(f.vendor_name).slice(0, 100);
   const amt = Number(f.amount_total);
   if (Number.isFinite(amt) && amt > 0) fix.amount_total = Math.round(amt);
+  if (isPaymentMethod(f.payment_method)) {
+    // 教えてもらった支払方法は、同じ相手の次の書類にも使う（taughtPaymentMethod）
+    Object.assign(fix, { payment_method: f.payment_method, payment_source: "user", payment_wait: undefined } satisfies Partial<OcrResult>);
+    await db.from("receipts").update({ payment_method: f.payment_method }).eq("id", receiptId);
+  }
   await updateOcrResult(receiptId, fix);
-  const pm = ["cash", "card", "e_money", "bank_transfer"].find((x) => x === f.payment_method);
-  if (pm) await db.from("receipts").update({ payment_method: pm as "cash" }).eq("id", receiptId);
   return fix;
 }
 
@@ -712,8 +720,8 @@ ${
 - 書類の種類: ${receipt?.document_type ?? "不明"} / ${receipt?.direction === "issued" ? "自社が発行" : "取引先から受領"}
 - 日付: ${ocr?.date ?? "不明"} / 支払先: ${ocr?.vendor_name ?? "不明"} / 合計（税込）: ${ocr?.amount_jpy ?? ocr?.amount_total ?? "不明"} / 消費税: ${ocr?.tax_amount ?? "不明"}
 - 品目: ${ocr?.items?.join("、") ?? "不明"} / 支払方法: ${receipt?.payment_method ?? ocr?.payment_method ?? "不明"} / 人数の印字: ${ocr?.guest_count ?? "なし"} / 源泉徴収税額: ${ocr?.withholding_tax ?? "なし"} / 支払期限: ${ocr?.payment_due_date ?? "なし"}${
-          ocr && receipt?.direction !== "issued" && isUnpaidBill({ ...ocr, document_type: receipt?.document_type ?? ocr.document_type })
-            ? `\n- ${unpaidBillRule(ocr.payment_due_date as string)}`
+          ocr && receipt?.direction !== "issued" && isUnpaidBill({ ...ocr, document_type: receipt?.document_type ?? ocr.document_type, payment_method: receipt?.payment_method ?? ocr.payment_method })
+            ? `\n- ${unpaidBillRule(ocr.payment_due_date)}`
             : ""
         }
 - 読み取りやすさ: ${ocr?.legibility ?? "不明"}${ocr?.unclear_fields?.length ? `（読みにくい項目: ${ocr.unclear_fields.join("・")}）` : ""}
@@ -725,7 +733,9 @@ ${
       journal.lines
         .map((l) => `- ${l.accountName} 借方 ${l.debit} 貸方 ${l.credit} 税区分 ${l.taxCategory ?? "null"} 交際費区分 ${l.entertainmentKind ?? "null"} 人数 ${l.attendees ?? "null"}`)
         .join("\n")
-    : "まだ仕訳はありません"
+    : ocr?.payment_wait
+      ? "まだ仕訳はありません（支払方法が書類に書かれていないので、通帳・カードの明細が届くのを待っている。明細が届けば自動で仕訳になる）"
+      : "まだ仕訳はありません"
 }`;
 
   const prompt = `あなたは日本の会計事務所で働く経理のAIエージェントです。顧問先の利用者と、取り込んだ証憑や経理の疑問について話しています。
@@ -771,12 +781,14 @@ ${answer}
 - 仕訳を直すときは journal に「直した後の仕訳の全部の行」を入れる（借方の合計＝貸方の合計）。直さないなら null
 - 利用者の答えで仕訳の日付・金額・科目・支払方法などが変わるなら、続けて次の質問をする場合でも、この回の journal に直した仕訳を入れる。返事で「承知しました」「直しました」と言った内容は、必ず journal か ocr_fix に入れる（入れないと保存されない）
 - 利用者が日付・金額・支払先・支払方法を教えてくれた・直してくれたら、仕訳があってもなくても ocr_fix に入れる（証憑の読み取り結果も直すため）。仕訳がまだ無ければ（読み取れなかった証憑など）、journal は null にする（仕訳はシステムが作る）
+- 支払方法を推測しない。「不明」のときは、利用者がはっきり言った場合だけ ocr_fix.payment_method に入れる。利用者も分からなければ、通帳・カードの明細が届いたら自動で仕訳にすると伝え、resolved は true
 - 1人当たりの額は、費用の行の額 ÷ 人数（円未満は切り上げ）。取引先などとの飲食で基準額以下なら「${ent.settings.underLimitAccount}」（entertainment_kind は dining_under_limit・人数と相手を入れる）、超えるなら接待交際費（dining）。社内の人だけなら除けない
 - 私的な支出だと分かったら、法人は役員貸付金（または仮払金）、個人事業主は事業主貸にする
 - 重複していると利用者が言ったら suggest_delete を true にし、reply で「下の［重複を削除］ボタンで消せます」と伝える（自分では消さない）
 - 写真の枚数の質問に「足りない」と言われたら、reply で「足りないレシートだけを撮って、上の箱に入れてください」と伝え、journal は null、resolved は true
 - 「撮り直します」と言われたら、reply で「新しい写真を上の箱に入れてください」と伝え、resolved は false
 - 利用者が「合っています」など今の内容でよいと答えたら journal は null、resolved は true
+- 相談で、いくつもの証憑の支払方法をまとめて直したいと言われたら、証憑管理の「支払方法をまとめて直す」に同じ文を書けば一度に直せると案内する
 - 経理の相談（証憑の指定なし）には、一般的な考え方と、この会社の決まりに沿った答えを返す。journal・ocr_fix は null。税務の最終判断は税理士に確認するよう添える`;
 
   const model = getGeminiModel("text");
@@ -849,7 +861,8 @@ ${answer}
     // 読み取れなかった証憑: 教えてもらった内容で読み取り結果を直し、仕訳を作る
     try {
       const fix = await applyOcrFix(db, item.receiptId, ai.ocr_fix);
-      if (fix.amount_total) {
+      // 金額は読めていて支払方法だけ分からなかった書類は、支払方法を教えてもらえば仕訳にできる
+      if (fix.amount_total || (fix.payment_method && (ocr?.amount_jpy ?? ocr?.amount_total))) {
         await generateJournalSuggestion(item.receiptId, answer);
         const { data: je } = await db.from("journal_entries").select("id").eq("receipt_id", item.receiptId).order("created_at", { ascending: false }).limit(1);
         journalEntryId = (je?.[0]?.id as string | undefined) ?? null;
@@ -860,8 +873,15 @@ ${answer}
         }
       }
     } catch (e) {
-      resolved = false;
-      notes.push(`（仕訳を作れませんでした: ${e instanceof Error ? e.message : "不明なエラー"}）`);
+      if (e instanceof Error && e.message === PAYMENT_WAIT_MESSAGE) {
+        // 先に届いている明細があれば、ここで片づく
+        const settled = await settleWaitingReceipts(admin, clientId, { receiptIds: [item.receiptId] });
+        journalEntryId = settled[0]?.keptId ?? null;
+        notes.push(journalEntryId ? "通帳・カードの明細に同じ支払いがあったので、その仕訳とつなぎました。" : "支払方法が書類に書かれていないので、通帳・カードの明細が届いたら自動で仕訳にします。");
+      } else {
+        resolved = false;
+        notes.push(`（仕訳を作れませんでした: ${e instanceof Error ? e.message : "不明なエラー"}）`);
+      }
     }
   }
   if (resolved && journalEntryId) await confirmJournal(db, journalEntryId);
@@ -869,7 +889,11 @@ ${answer}
     const n = await applyToSamePayee(clientId, journalEntryId);
     if (n > 0) notes.push(`同じ相手のほか${n}件にも、同じ内容で反映しました。`);
   }
-  if (resolved && item.receiptId && item.kind === "receipt") await clearCountCheck(item.receiptId);
+  if (resolved && item.receiptId && item.kind === "receipt") {
+    await clearCountCheck(item.receiptId);
+    // 仕訳がまだ無い（明細を待っている）書類は、確かめ終わったことを書類のほうに残す。明細が届いたとき、同じことを二度聞かない
+    if (!journalEntryId && ocr?.payment_wait && ai.suggest_delete !== true) await updateOcrResult(item.receiptId, { legibility: "clear", handwritten: undefined, confidence: 1, possible_duplicate: undefined });
+  }
 
   if (notes.length) reply = `${reply}\n${notes.join("\n")}`;
   const next = !resolved && typeof ai.next_question === "string" && ai.next_question.trim() ? ai.next_question.trim() : null;

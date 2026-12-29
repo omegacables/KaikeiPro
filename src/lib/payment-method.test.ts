@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchWaiting, moneyChange, paymentFromStatement, paymentFromText, printedPaymentMethod, relabelDescription, waitsForStatement, type StatementMoney, type WaitingDoc } from "./payment-method";
+import { matchWaiting, moneyChange, paymentFromStatement, paymentFromText, planPaymentChange, printedPaymentMethod, relabelDescription, waitsForStatement, type StatementMoney, type WaitingDoc } from "./payment-method";
 
 describe("printedPaymentMethod", () => {
   it("書類に書いてある文字があるときだけ使う", () => {
@@ -108,5 +108,34 @@ describe("paymentFromStatement", () => {
     expect(paymentFromStatement({ source: "bank", text: "Visaデビット 1234 CANVA" })).toBe("card");
     expect(paymentFromStatement({ source: "bank", text: "振込 フルヤ" })).toBe("bank_transfer");
     expect(paymentFromStatement({ source: "card", text: "CANVA" })).toBe("card");
+  });
+});
+
+describe("planPaymentChange", () => {
+  const J = (account: string, over = {}) => ({ id: "j1", description: null, locked: false, settled: false, lines: [{ accountName: "通信費", debit: 1000, credit: 0 }, { accountName: "仮払消費税", debit: 100, credit: 0 }, { accountName: account, debit: 0, credit: 1100 }], ...over });
+  const base = { from: "cash", to: "card" as const, issued: false, documentType: "receipt", waiting: false };
+  it("現金の仕訳は、科目も直す", () => {
+    expect(planPaymentChange({ ...base, journals: [J("現金")] })).toMatchObject({ kind: "journal", edits: [{ entryId: "j1", lineIndex: 2, from: "現金", to: "未払金" }] });
+  });
+  it("社長の立替は、表示だけ直す", () => {
+    expect(planPaymentChange({ ...base, journals: [J("役員借入金")] })).toMatchObject({ kind: "label", edits: [] });
+    expect(planPaymentChange({ ...base, journals: [J("役員借入金")], companyPaid: true }).kind).toBe("journal");
+  });
+  it("待っている書類は仕訳を作る。仕訳の無い書類は表示だけ", () => {
+    expect(planPaymentChange({ ...base, from: null, waiting: true, journals: [] }).kind).toBe("make");
+    expect(planPaymentChange({ ...base, journals: [] }).kind).toBe("label");
+  });
+  it("締めた年度・明細とつながった仕訳は直さない。締めた年度でも、表示だけなら直せる", () => {
+    expect(planPaymentChange({ ...base, journals: [J("現金", { locked: true })] }).kind).toBe("blocked");
+    expect(planPaymentChange({ ...base, journals: [J("現金", { settled: true })] }).kind).toBe("blocked");
+    expect(planPaymentChange({ ...base, journals: [J("役員借入金", { locked: true })] }).kind).toBe("label");
+  });
+  it("もう同じ支払方法で、仕訳も合っていれば何もしない", () => {
+    expect(planPaymentChange({ ...base, from: "card", journals: [J("未払金")] }).kind).toBe("none");
+  });
+  it("お金の行が2つあれば、仕訳は触らない", () => {
+    const j = J("現金");
+    j.lines.push({ accountName: "未払金", debit: 0, credit: 500 });
+    expect(planPaymentChange({ ...base, journals: [j] })).toMatchObject({ kind: "label", edits: [] });
   });
 });

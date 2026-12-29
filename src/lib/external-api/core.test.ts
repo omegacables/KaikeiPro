@@ -106,7 +106,10 @@ function memoryStore() {
       });
       return { id };
     },
-    async markReceiptJournalized() {},
+    async markReceiptJournalized(clientId, receiptId, _userId, { notCash }) {
+      const r = receipts.find((x) => x.client_id === clientId && x.id === receiptId);
+      if (r && notCash && r.payment_method === "cash") r.payment_method = null;
+    },
     receiptIO: {
       async findByHash(clientId, fileHash) {
         const r = receipts.find((x) => x.client_id === clientId && x.file_hash === fileHash);
@@ -395,6 +398,27 @@ describe("仕訳の受け口", () => {
       400,
       "receipt_not_found"
     );
+  });
+
+  it("現金を使っていない仕訳が付いた証憑は、「現金」の表示を空にする", async () => {
+    const send = async (n: number, paymentMethod: string, account: string) => {
+      const r = await registerReceiptFromApi(m.store, ctxA, {
+        file: { bytes: new Uint8Array([n]), type: "image/png", size: 1, name: `${n}.png` },
+        paymentMethod,
+        direction: null,
+        originalFilename: null,
+      });
+      const id = (r.body as { receipt_id: string }).receipt_id;
+      const lines = [
+        { account: "通信費", debit: 5500, credit: 0, tax_category: "purchase_10" },
+        { account, debit: 0, credit: 5500 },
+      ];
+      await createJournalFromApi(m.store, ctxA, validJournal({ external_id: `x-${n}`, receipt_id: id, lines }));
+      return m.receipts.find((x) => x.id === id)?.payment_method;
+    };
+    expect(await send(1, "cash", "普通預金")).toBeNull();
+    expect(await send(2, "cash", "現金")).toBe("cash");
+    expect(await send(3, "card", "普通預金")).toBe("card");
   });
 });
 
