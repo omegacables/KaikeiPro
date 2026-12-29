@@ -1,5 +1,10 @@
 import { type ClassValue, clsx } from "clsx";
-import { twMerge } from "tailwind-merge";
+import { extendTailwindMerge } from "tailwind-merge";
+
+// 文字の大きさの名前（globals.css の --text-ui-*）を教える。教えないと色の指定と取り違えて、どちらかが消える
+const twMerge = extendTailwindMerge({
+  extend: { classGroups: { "font-size": [{ text: ["ui-note", "ui-body", "ui-h2", "ui-h1", "ui-metric"] }] } },
+});
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));

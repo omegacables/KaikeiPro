@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import { Sun, Moon, Menu, Building2, ChevronDown } from "lucide-react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/components/providers/auth-provider";
 import { useMobileNav } from "@/components/layout/mobile-nav";
 import { cn, getInitials } from "@/lib/utils";
@@ -12,6 +12,8 @@ import { loadClients } from "@/lib/client-cache";
 import { FeatureSearch } from "@/components/layout/feature-search";
 import { useClientRole } from "@/lib/use-client-role";
 import { IconButton } from "@/components/ui/icon-button";
+import { useDisplayMode } from "@/lib/simple/display-mode";
+import { simplePageTitle } from "@/lib/simple/menu";
 
 const pageTitles: Record<string, string> = {
   "/dashboard": "ダッシュボード",
@@ -44,6 +46,11 @@ const clientSubPageTitles: Record<string, string> = {
   partners: "取引先管理",
   audit: "監査ログ",
   settings: "設定",
+  check: "要確認の記録",
+  record: "お金の記録をつける",
+  "month-end": "月末のまとめ",
+  income: "今月の収支",
+  "tax-calendar": "税務カレンダー",
 };
 
 function getPageTitle(pathname: string): string {
@@ -145,7 +152,10 @@ export function Header() {
           ? "税理士（スタッフ）"
           : companyName ?? "顧問先";
 
-  const pageTitle = getPageTitle(pathname);
+  const { simple } = useDisplayMode();
+  const tab = useSearchParams().get("tab");
+  const page = pathname === "/dashboard" ? "dashboard" : pathname.match(/^\/clients\/[^/]+\/([^/]+)/)?.[1];
+  const pageTitle = (simple && page && simplePageTitle(page, tab)) || getPageTitle(pathname);
   // 顧問先の画面では、閲覧専用なら見出しの横に示す
   const clientRole = useClientRole(pathname.match(/^\/clients\/([^/]+)/)?.[1] ?? null);
   const avatarUrl =

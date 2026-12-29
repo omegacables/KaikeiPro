@@ -51,6 +51,18 @@
 
   --font-sans: "Noto Sans JP", "Hiragino Kaku Gothic ProN", "Hiragino Sans", Meiryo, sans-serif;
 
+  /* かんたん画面の文字の大きさ（Renaxis 共通の「UIの基準」の5段）。プロ画面では使っていない */
+  --text-ui-note: 0.875rem;
+  --text-ui-note--line-height: 1.25rem;
+  --text-ui-body: 1.0625rem;
+  --text-ui-body--line-height: 1.75rem;
+  --text-ui-h2: 1.25rem;
+  --text-ui-h2--line-height: 1.75rem;
+  --text-ui-h1: 1.75rem;
+  --text-ui-h1--line-height: 2.25rem;
+  --text-ui-metric: 2rem;
+  --text-ui-metric--line-height: 2.5rem;
+
   --radius-sm: 0.25rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;

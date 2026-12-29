@@ -4,7 +4,9 @@ import { AiInbox } from "@/components/ai-inbox/ai-inbox";
 import { pushInboxHandoff } from "@/lib/inbox-handoff";
 import { useClientRole } from "@/lib/use-client-role";
 import { useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
+import { useDisplayMode } from "@/lib/simple/display-mode";
+import { simplePageTitle } from "@/lib/simple/menu";
 import {
   FileCheck,
   Receipt,
@@ -54,11 +56,12 @@ export default function DocumentsPage() {
   const { id } = useParams<{ id: string }>();
   const clientRole = useClientRole(id);
   const [activeTab, setActiveTab] = useState<DocumentTab>("issued");
-  // 「機能を探す」などから ?tab=received のように直接開けるようにする
+  const { simple } = useDisplayMode();
+  // 「機能を探す」などから ?tab=received のように直接開けるようにする（この画面を開いたまま、左のメニューで別のタブへ移るときも）
+  const tabParam = useSearchParams().get("tab");
   useEffect(() => {
-    const t = new URLSearchParams(window.location.search).get("tab");
-    if (t === "issued" || t === "received" || t === "orders" || t === "statements") setActiveTab(t);
-  }, []);
+    setActiveTab(tabs.find((t) => t.key === tabParam)?.key ?? "issued");
+  }, [tabParam]);
   // アップロード完了時にインクリメントし、タブ内容を再マウントして一覧を再取得させる
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -92,7 +95,7 @@ export default function DocumentsPage() {
         <div>
           <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
             <FileCheck className="size-6 text-primary" />
-            証憑管理
+            {simple ? simplePageTitle("documents", activeTab) : "証憑管理"}
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
             領収書・請求書を「発行（自社）／受領（取引先）」に分けて管理。発行タブから請求書を新規作成・発行できます。
@@ -149,7 +152,8 @@ export default function DocumentsPage() {
               // 開いているタブをURLにも残す（仕訳帳へ移って「証憑に戻る」で戻ったとき、同じタブを開くため）
               const u = new URL(window.location.href);
               u.searchParams.set("tab", tab.key);
-              window.history.replaceState(window.history.state, "", u.toString());
+              // 1つ目は null にする（Next の状態をそのまま渡すと、見出しと左のメニューにタブの変更が伝わらない）
+              window.history.replaceState(null, "", u.toString());
             }}
             className={cn(
               "flex items-center gap-1.5 px-4 py-2 text-sm font-bold transition-colors whitespace-nowrap border-b-2 -mb-px cursor-pointer",

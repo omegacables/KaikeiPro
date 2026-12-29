@@ -36,6 +36,8 @@ import {
   Repeat,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useDisplayMode, rememberDisplayHint } from "@/lib/simple/display-mode";
+import { SimpleNav, SimpleNavSkeleton } from "@/components/simple/simple-nav";
 import { useAuth, switchCompany } from "@/components/providers/auth-provider";
 import { scopedGetItem, scopedSetItem } from "@/lib/scoped-storage";
 import { loadClients } from "@/lib/client-cache";
@@ -228,6 +230,10 @@ export function Sidebar() {
   const { open: mobileOpen, closeNav } = useMobileNav();
   const isSuperAdmin = user?.role === "super_admin";
   const isClient = user?.role === "client";
+  const { simple, pending } = useDisplayMode();
+  useEffect(() => {
+    if (user) rememberDisplayHint(simple);
+  }, [user, simple]);
 
   // モバイルではページ遷移時にドロワーを閉じる
   useEffect(() => {
@@ -294,7 +300,8 @@ export function Sidebar() {
 
       <aside
         className={cn(
-          "w-64 border-r border-border bg-sidebar-bg flex flex-col shrink-0",
+          simple || pending ? "w-72" : "w-64",
+          "border-r border-border bg-sidebar-bg flex flex-col shrink-0",
           // モバイル: 画面外に固定配置し、開いた時だけスライドイン
           "fixed inset-y-0 left-0 z-50 transition-transform duration-200 ease-in-out",
           mobileOpen ? "translate-x-0" : "-translate-x-full",
@@ -325,9 +332,10 @@ export function Sidebar() {
           </div>
 
         {/* Main Navigation */}
-        <nav className="flex flex-col gap-1 grow overflow-y-auto">
-          {/* Dashboard link */}
-          <Link
+        <nav className={cn("flex flex-col gap-1 grow overflow-y-auto", (simple || pending) && "-mx-6")}>
+          {pending && <SimpleNavSkeleton />}
+          {/* Dashboard link（かんたん画面では「ホーム」としてメニューの中に出す） */}
+          {!simple && !pending && <Link
             href="/dashboard"
             className={cn(
               "flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors text-sm",
@@ -338,9 +346,9 @@ export function Sidebar() {
           >
             <LayoutDashboard className="size-5 shrink-0" />
             <span>ダッシュボード</span>
-          </Link>
+          </Link>}
 
-          {isSuperAdmin ? (
+          {pending ? null : isSuperAdmin ? (
             /* Super Admin: show admin-only menu */
             <>
               <div className="mt-4 mb-2 px-3">
@@ -378,7 +386,7 @@ export function Sidebar() {
                2社以上に入っている人だけ、会社の切り替えを出す */
             <>
               {clients.length > 1 && (
-                <div className="relative px-1 mt-4">
+                <div className={cn("relative px-1 mt-4", simple && "mx-4")}>
                   <button
                     onClick={() => setDropdownOpen(!dropdownOpen)}
                     title="会社を切り替える"
@@ -422,12 +430,18 @@ export function Sidebar() {
                   )}
                 </div>
               )}
-              <div className="mt-4 mb-2 px-3">
-                <p className="text-white text-[10px] font-bold uppercase tracking-widest">
-                  業務メニュー
-                </p>
-              </div>
-              <ClientNavAccordion basePath={`/clients/${user.clientId}`} userId={user?.id ?? null} entityType={clients.find((c) => c.id === user.clientId)?.entity_type} />
+              {simple ? (
+                <SimpleNav clientId={user.clientId} userId={user.id} onNavigate={closeNav} />
+              ) : (
+                <>
+                  <div className="mt-4 mb-2 px-3">
+                    <p className="text-white text-[10px] font-bold uppercase tracking-widest">
+                      業務メニュー
+                    </p>
+                  </div>
+                  <ClientNavAccordion basePath={`/clients/${user.clientId}`} userId={user?.id ?? null} entityType={clients.find((c) => c.id === user.clientId)?.entity_type} />
+                </>
+              )}
             </>
           ) : (
             /* Regular users: show client selector and sub-nav */

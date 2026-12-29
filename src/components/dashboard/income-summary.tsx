@@ -13,7 +13,18 @@ import { cn, formatCurrency } from "@/lib/utils";
  * 今月の収支（収入・支出・差引）と、月ごとの棒グラフ（6か月・12か月）。
  * グラフの月を押すと、左の数字がその月に変わる。矢印で、仕訳のある一番古い月までさかのぼれる。
  */
-export function IncomeSummary({ clientId, clients, onSelectClient }: { clientId: string; clients: { id: string; name: string }[]; onSelectClient: (id: string) => void }) {
+export function IncomeSummary({
+  clientId,
+  clients,
+  onSelectClient,
+  reviewHref = `/clients/${clientId}/ledgers?tab=journal&filter=review`,
+}: {
+  clientId: string;
+  clients: { id: string; name: string }[];
+  onSelectClient: (id: string) => void;
+  /** 要確認の仕訳を確かめる画面 */
+  reviewHref?: string;
+}) {
   // 期間を動かしている間は前のグラフを残す。会社を変えたときは、前の会社の数字を見せない
   const [loaded, setLoaded] = useState<{ client: string; data: MonthlyIncome } | null>(null);
   const [span, setSpan] = useState<IncomeSpan>(6);
@@ -119,7 +130,7 @@ export function IncomeSummary({ clientId, clients, onSelectClient }: { clientId:
             {shown.review > 0 && (
               <p className="mt-3 text-sm text-foreground">
                 要確認の仕訳{shown.review}件は入っていません。
-                <Link href={`/clients/${clientId}/ledgers?tab=journal&filter=review`} className="ml-1 font-bold text-primary underline underline-offset-2">
+                <Link href={reviewHref} className="ml-1 font-bold text-primary underline underline-offset-2">
                   確かめる
                 </Link>
               </p>

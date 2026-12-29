@@ -32,6 +32,7 @@ import { isEntertainmentKind, perPersonLimit } from "@/lib/entertainment";
 import { chunk, classifyTable, reviewQuestionFor, statementLinesToTable, INBOX_JOURNAL_BATCH, type InboxReason, type TableKind } from "@/lib/inbox";
 import { TAX_CATEGORY_LIST, sanitizeTaxCategory, alignTransitionTaxCategory } from "@/lib/tax-category";
 import { splitConsumptionTax } from "@/lib/bank-reference";
+import { usesTaxAccounts } from "@/lib/uses-tax-accounts";
 import { payeeKey } from "@/lib/statement-lines";
 import { isUnpaidBill, unpaidBillRule } from "@/lib/unpaid-bill";
 import type { OcrResult } from "@/types/index";
@@ -632,19 +633,6 @@ async function currentJournalLines(db: Db, entryId: string) {
 }
 
 type DraftLine = Awaited<ReturnType<typeof currentJournalLines>>[number];
-
-/** 税抜経理の会社か（仮払消費税・仮受消費税の行を使っているか。仕訳がまだ無い会社は税抜経理とみなす） */
-async function usesTaxAccounts(clientId: string): Promise<boolean> {
-  const admin = createAdminSupabaseClient();
-  const taxed = async (name?: string) => {
-    let q = admin.from("journal_entry_lines").select("id, journal_entries!inner(client_id), accounts!inner(name)").eq("journal_entries.client_id", clientId);
-    if (name) q = q.in("accounts.name", ["仮払消費税", "仮受消費税"]);
-    else q = q.or("tax_category.like.*_10*,tax_category.like.*_08*");
-    const { data } = await q.limit(1);
-    return (data ?? []).length > 0;
-  };
-  return (await taxed("tax")) || !(await taxed());
-}
 
 /** 税率のある税区分の行が1つだけの仕訳を、税抜の額と消費税の行に分ける */
 function splitTax(lines: DraftLine[], idByName: Map<string, string>): DraftLine[] {

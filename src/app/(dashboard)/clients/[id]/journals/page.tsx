@@ -3,7 +3,7 @@
 import { takeInboxHandoffs } from "@/lib/inbox-handoff";
 import { getCardAccounts } from "@/actions/cards";
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import {
   Calculator,
   Plus,
@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Banknote,
   Sparkles,
+  Pencil,
 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -49,6 +50,8 @@ import { useClientRole } from "@/lib/use-client-role";
 import { handleBarKeyNav } from "@/lib/key-nav";
 import { withholdingOnFee, FEE_ACCOUNT, pickWithholdingAccount, planWithholdingDeduction } from "@/lib/withholding";
 import { IconButton } from "@/components/ui/icon-button";
+import { useDisplayMode } from "@/lib/simple/display-mode";
+import { outlineButton } from "@/components/simple/parts";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -68,7 +71,10 @@ interface AccountOption {
 
 export default function JournalsPage() {
   const { id } = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
   const { user } = useAuth();
+  const { simple } = useDisplayMode();
+  const showManual = !simple || searchParams.get("manual") === "1";
 
   // 連想の元になる過去の仕訳の組み合わせ（摘要・科目・補助科目）
   const [patterns, setPatterns] = useState<JournalPattern[]>([]);
@@ -704,7 +710,7 @@ export default function JournalsPage() {
       <div className="space-y-4">
         <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
           <Calculator className="size-6 text-primary" />
-          仕訳入力
+          {simple ? "お金の記録" : "仕訳入力"}
         </h1>
         <div className="rounded-lg border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning">
           このアカウントは閲覧専用のため、仕訳の入力・取込はできません。仕訳は
@@ -724,10 +730,10 @@ export default function JournalsPage() {
         <div>
           <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
             <Calculator className="size-6 text-primary" />
-            仕訳入力
+            {simple ? "お金の記録" : "仕訳入力"}
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
-            写真・PDF・CSV・Excel をAIで取り込む／仕訳の手入力
+            {simple ? "レシート・請求書・通帳の写真やファイルを入れると、AIが自動で記録（仕訳）にします。" : "写真・PDF・CSV・Excel をAIで取り込む／仕訳の手入力"}
           </p>
         </div>
       </div>
@@ -1256,7 +1262,19 @@ export default function JournalsPage() {
       </div>
       )}
 
-      {/* 新規仕訳フォーム（常時表示） */}
+      {/* かんたん画面では、借方・貸方の表の代わりに、やさしい入力の画面への入口を出す */}
+      {simple && !showManual && (
+        <div className="flex flex-wrap items-center gap-4 border border-border bg-card p-4 text-ui-body sm:p-6">
+          <p className="min-w-0 flex-1 basis-64 [word-break:auto-phrase]">レシートや通帳が無いお金は、自分で1件ずつ入れられます。</p>
+          <Link href={`/clients/${id}/record`} className={outlineButton}>
+            <Pencil className="size-5" aria-hidden />
+            自分で入力する
+          </Link>
+        </div>
+      )}
+
+      {/* 新規仕訳フォーム（プロ画面では常時表示） */}
+      {showManual && (
       <Card className="mb-6 border-primary/30">
         <CardHeader>
           <CardTitle>新規仕訳</CardTitle>
@@ -1483,6 +1501,7 @@ export default function JournalsPage() {
             </div>
           </CardContent>
         </Card>
+      )}
 
     </>
   );

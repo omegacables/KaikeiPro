@@ -82,6 +82,7 @@ export const FEATURES: Feature[] = [
   { label: "私的利用の按分", reading: "してきりようのあんぶん", path: "/allocations", where: M, keywords: ["按分", "家事按分", "役員の私的利用", "家事関連費"] },
   { label: "設定", reading: "せってい", path: "/settings", where: M, keywords: ["会社の設定"] },
   { label: "基本情報", reading: "きほんじょうほう", path: "/settings?tab=basic", where: `${M} ＞ 設定`, keywords: ["会社名", "住所", "代表者", "電話番号", "インボイス登録番号", "資本金", "法人番号"] },
+  { label: "画面の切り替え", reading: "がめんのきりかえ", path: "/settings?tab=display", where: `${M} ＞ 設定`, audience: "client", keywords: ["かんたん画面", "プロ画面", "表示", "メニュー", "初心者"] },
   { label: "決算月の設定", reading: "けっさんづきのせってい", path: "/settings?tab=fiscal", where: `${M} ＞ 設定`, keywords: ["決算月", "事業年度", "決算月の変更"] },
   { label: "消費税の設定", reading: "しょうひぜいのせってい", path: "/settings?tab=tax", where: `${M} ＞ 設定`, keywords: ["課税事業者", "免税事業者", "本則課税", "簡易課税", "税率別内訳"] },
   { label: "交際費・業種の設定", reading: "こうさいひぎょうしゅのせってい", path: "/settings?tab=entertainment", where: `${M} ＞ 設定`, keywords: ["交際費", "接待交際費", "会議費", "1人当たり", "1万円", "業種", "接待飲食費", "別表十五", "損金不算入"] },

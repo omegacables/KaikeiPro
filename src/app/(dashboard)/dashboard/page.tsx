@@ -17,6 +17,9 @@ import { switchCompany, useAuth } from "@/components/providers/auth-provider";
 import { selectClient, useSelectedClient } from "@/lib/selected-client";
 import { getAssetSuggestions } from "@/actions/asset-suggestions";
 import { IncomeSummary } from "@/components/dashboard/income-summary";
+import { useDisplayMode } from "@/lib/simple/display-mode";
+import { SimpleHome } from "@/components/simple/simple-home";
+import { Skeleton } from "@/components/simple/parts";
 
 const EMPTY_BALANCE: BalanceSummary = {
   accountBalances: [],
@@ -178,7 +181,14 @@ const PENDING_KINDS: {
   },
 ];
 
+/** 顧問先の人が「かんたん画面」を選んでいるときだけ、かんたんなホームを出す */
 export default function DashboardPage() {
+  const { simple, pending } = useDisplayMode();
+  if (pending) return <Skeleton rows={4} />;
+  return simple ? <SimpleHome /> : <ProDashboard />;
+}
+
+function ProDashboard() {
   const { data: allReviewCounts, loading: loadingReview } = useData(getReviewCountsByClient, []);
   const { data: allPendingWork, loading: loadingPending, refetch: refetchPending } = useData(getPendingWorkByClient, []);
   const { data: allTaxItems, loading: loadingTax } = useData(getTaxCalendar, []);
