@@ -13,6 +13,8 @@ const badgeVariants = cva(
         success: "bg-success/10 text-success",
         warning: "bg-warning/10 text-warning",
         destructive: "bg-destructive/10 text-destructive",
+        /** 残っている件数を知らせる赤い印 */
+        notice: "bg-notice text-notice-foreground",
         muted: "bg-muted/50 text-muted-foreground",
         accent: "bg-accent/10 text-accent",
         info: "bg-info/10 text-info",

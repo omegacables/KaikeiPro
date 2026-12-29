@@ -28,6 +28,15 @@ export const reviewReasonLabels: Record<ReviewReason, string> = {
   possible_duplicate: "同じ日付・金額の証憑が既に存在（重複の可能性）",
 };
 
+/** 要確認の理由を、経理を知らない人にも分かる言い方で。何を見ればよいかまで書く */
+export const reviewReasonGuides: Record<ReviewReason, string> = {
+  invoice: "インボイスの登録番号の形が正しくありません（正しくは T と13桁の数字）",
+  low_confidence: "文字が読み取りにくい書類です。相手・日付・金額が合っているか見てください",
+  missing_fields: "金額・日付・相手のどれかが読み取れていません",
+  needs_review: "仕訳の内容（使いみちなど）にAIが迷っています",
+  possible_duplicate: "同じ日付・金額の書類がほかにもあります。二重でないか見てください",
+};
+
 export interface ReviewInput {
   invoiceNumber?: string;
   ocrConfidence?: number;

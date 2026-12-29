@@ -90,7 +90,7 @@ export async function getReceipts(clientId: string): Promise<ReceiptWithReview[]
       ...r,
       needs_review: reviewReceiptIds.has(r.id),
       journal_ref: firstEntry.get(r.id) ?? null,
-      confirmed: confirmedIds.has(r.id) && !reviewReceiptIds.has(r.id),
+      confirmed: (confirmedIds.has(r.id) || !!(r.ocr_result as { reviewed_at?: string } | null)?.reviewed_at) && !reviewReceiptIds.has(r.id),
       statement: lines ? summarizeStatement(lines) : null,
     };
   }) as ReceiptWithReview[];
@@ -113,26 +113,33 @@ export async function getReviewCountsByClient(): Promise<
 
   const results = await Promise.all(
     clients.map(async (c) => {
-      const [receiptsRes, reviewRes] = await Promise.all([
-        supabase
-          .from("receipts")
-          .select("*")
-          .eq("client_id", c.id)
-          .not("status", "in", "(uploaded,processing)"),
-        supabase
-          .from("journal_entries")
-          .select("receipt_id")
-          .eq("client_id", c.id)
-          .eq("needs_review", true)
-          .not("receipt_id", "is", null),
+      type EntryRef = { receipt_id: string; needs_review: boolean; status: string };
+      const [receipts, entries] = await Promise.all([
+        fetchAllRows<ReceiptRow>((from, to) =>
+          supabase
+            .from("receipts")
+            .select("*")
+            .eq("client_id", c.id)
+            .not("status", "in", "(uploaded,processing)")
+            .order("id")
+            .range(from, to) as unknown as PromiseLike<{ data: ReceiptRow[] | null; error: { message: string } | null }>
+        ),
+        fetchAllRows<EntryRef>((from, to) =>
+          supabase
+            .from("journal_entries")
+            .select("receipt_id, needs_review, status")
+            .eq("client_id", c.id)
+            .not("receipt_id", "is", null)
+            .order("id")
+            .range(from, to) as unknown as PromiseLike<{ data: EntryRef[] | null; error: { message: string } | null }>
+        ),
       ]);
 
-      const reviewIds = new Set(
-        (reviewRes.data ?? []).map((e) => e.receipt_id).filter(Boolean)
-      );
+      const reviewIds = new Set(entries.filter((e) => e.needs_review).map((e) => e.receipt_id));
+      const confirmedIds = new Set(entries.filter((e) => !e.needs_review && e.status !== "draft").map((e) => e.receipt_id));
 
       let count = 0;
-      for (const row of receiptsRes.data ?? []) {
+      for (const row of receipts) {
         const r = row as ReceiptRow & {
           direction?: "issued" | "received";
           document_type?: string;
@@ -146,6 +153,7 @@ export async function getReviewCountsByClient(): Promise<
           issued_date?: string;
           vendor_name?: string;
           possible_duplicate?: boolean;
+          reviewed_at?: string;
         } | null;
         const direction = r.direction ?? "received";
         const reasons = getReviewReasons(
@@ -159,6 +167,8 @@ export async function getReviewCountsByClient(): Promise<
             needsReview: reviewIds.has(r.id),
             documentType: r.document_type,
             possibleDuplicate: ocr?.possible_duplicate === true,
+            // 確認済のものは数えない（画面には印が出ないのに、件数だけが残って見えるため）
+            confirmed: (confirmedIds.has(r.id) || !!ocr?.reviewed_at) && !reviewIds.has(r.id),
           },
           // 受領側のみインボイス形式チェックを要確認に含める（証憑管理の挙動に一致）
           direction === "received"

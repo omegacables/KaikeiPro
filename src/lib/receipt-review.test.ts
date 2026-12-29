@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   checkInvoiceNumber,
   getReviewReasons,
+  reviewReasonGuides,
+  reviewReasonLabels,
   OCR_CONFIDENCE_THRESHOLD,
   type ReviewInput,
 } from "./receipt-review";
@@ -87,5 +89,16 @@ describe("getReviewReasons（要確認の判定）", () => {
     expect(r).toEqual(
       expect.arrayContaining(["invoice", "low_confidence", "missing_fields", "needs_review"])
     );
+  });
+});
+
+describe("要確認の件数と一覧をそろえる", () => {
+  it("確認済の証憑は、読み取りの自信が低くても数えない", () => {
+    expect(getReviewReasons(base({ ocrConfidence: 0, confirmed: true }), true)).toEqual([]);
+    expect(getReviewReasons(base({ ocrConfidence: 0, confirmed: false }), true)).toEqual(["low_confidence"]);
+  });
+
+  it("どの理由にも、何を見ればよいかの説明がある", () => {
+    expect(Object.keys(reviewReasonGuides).sort()).toEqual(Object.keys(reviewReasonLabels).sort());
   });
 });

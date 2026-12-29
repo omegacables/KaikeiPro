@@ -70,6 +70,12 @@ export function refreshSimpleWork(clientId: string) {
     .catch(() => mine === run && set({ clientId, work: keep, loading: false, failed: true }));
 }
 
+/** 証憑管理の画面で分かった要確認の件数を、すぐ左のメニューに出す */
+export function noteSimpleReceipts(clientId: string, count: number) {
+  if (state.clientId !== clientId || !state.work || state.work.receipts === count) return;
+  set({ ...state, work: { ...state.work, receipts: count } });
+}
+
 export function useSimpleWork(clientId: string | null): State {
   const pathname = usePathname();
   const current = useSyncExternalStore(

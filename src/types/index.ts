@@ -160,6 +160,8 @@ export const DOCUMENT_TYPES = [
 export type ReceiptDocumentType = (typeof DOCUMENT_TYPES)[number];
 
 export interface OcrResult {
+  /** 要確認の証憑を、人が見て「これでよい」にした日時（仕訳が無い証憑だけ） */
+  reviewed_at?: string;
   date?: string;
   amount_total?: number;
   amount_tax_excluded?: number;

@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { useData } from "@/lib/use-data";
 import { getReviewCountsByClient } from "@/actions/receipts";
+import { noteReviewCount } from "@/lib/review-count";
 import { getPendingWorkByClient, type PendingWork } from "@/actions/dashboard";
 import { getTaxCalendar, getClients } from "@/actions/clients";
 import { getInvoiceStatusByClient, getPayableStatusByClient } from "@/actions/invoices";
@@ -241,6 +242,12 @@ function ProDashboard() {
   }, [selectedClient, refetchPending]);
 
   const reviewCounts = allReviewCounts.filter(isShown);
+  // 残っている件数の印は、顧問先の人の画面だけ赤にする（税理士事務所の画面は、これまでの色のまま）
+  const noticeVariant = user?.role === "client" ? "notice" : "warning";
+  const myReviewCount = user?.role === "client" ? allReviewCounts.find((c) => c.client_id === user.clientId)?.count : undefined;
+  useEffect(() => {
+    if (user?.clientId && myReviewCount !== undefined) noteReviewCount(user.clientId, myReviewCount);
+  }, [user?.clientId, myReviewCount]);
   const pendingWork = allPendingWork.filter(isShown);
   const taxItems = allTaxItems.filter(isShown);
   const invoiceStatus = allInvoiceStatus.filter(isShown);
@@ -336,7 +343,7 @@ function ProDashboard() {
               <h2 className="text-lg font-bold text-foreground">未処理の作業</h2>
             </div>
             {!pendingLoading && (
-              <Badge variant={pendingTotal > 0 ? "warning" : "muted"} className="text-xs">
+              <Badge variant={pendingTotal > 0 ? noticeVariant : "muted"} className="text-xs">
                 全{pendingTotal}件
               </Badge>
             )}
@@ -396,7 +403,7 @@ function ProDashboard() {
               <h2 className="text-lg font-bold text-foreground">要確認の証憑</h2>
             </div>
             {!reviewLoading && (
-              <Badge variant={total > 0 ? "warning" : "muted"} className="text-xs">
+              <Badge variant={total > 0 ? noticeVariant : "muted"} className="text-xs">
                 全{total}件
               </Badge>
             )}
@@ -421,7 +428,7 @@ function ProDashboard() {
                 >
                   <span className="text-sm font-medium text-foreground truncate">{c.client_name}</span>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <Badge variant="warning" className="text-xs">
+                    <Badge variant={noticeVariant} className="text-xs">
                       {c.count}件
                     </Badge>
                     <ChevronRight className="size-4 text-muted-foreground" />

@@ -34,6 +34,9 @@
 
   --color-destructive: #b91c1c; /* 背景 5.68:1 / カード 6.47:1 */
   --color-destructive-foreground: #ffffff;
+  /* 残っている件数を知らせる赤い印（左のメニューとダッシュボード）。明るい画面・暗い画面で同じ色。白い文字 5.0:1 */
+  --color-notice: #da1e28;
+  --color-notice-foreground: #ffffff;
   --color-warning: #a04607; /* 背景 5.46:1 / カード 6.22:1 */
   /* グラフの色（収入・支出）。色の見え方が違う人でも見分けられる組み合わせを検査して選んだもの。文字には使わない */
   --color-chart-income: #6c992f;

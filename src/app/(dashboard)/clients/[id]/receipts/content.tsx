@@ -4,6 +4,8 @@ import { ReceiptIntegrityBadge } from "@/components/receipt-integrity-badge";
 import { journalHref } from "@/lib/journal-link";
 import { JournalLink, currentPathWithQuery } from "@/components/journal/journal-link";
 import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import { ReviewList } from "@/components/receipts/review-list";
 import { IconButton } from "@/components/ui/icon-button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { useParams, useRouter } from "next/navigation";
@@ -99,7 +101,7 @@ interface ReceiptOcrRaw {
   raqto_document_id?: string;
 }
 
-interface ReceiptData {
+export interface ReceiptData {
   id: string;
   vendor: string;
   date: string;
@@ -241,6 +243,8 @@ export function ReceiptsPageContent({
   excludeDocTypes,
   onlyDocTypes,
   refreshToken,
+  review,
+  cache,
 }: {
   hideHeader?: boolean;
   lockedDirection?: "received" | "issued";
@@ -256,6 +260,10 @@ export function ReceiptsPageContent({
   onlyDocTypes?: DocumentType[];
   // 親側でアップロード完了時などにインクリメントすると一覧を再取得する（状態は保持）
   refreshToken?: number;
+  /** 画面のいちばん上に「確かめる書類」を出すとき: 出す場所と、件数の知らせ先（タブに関係なく全部の証憑から出す） */
+  review?: { slot: HTMLElement | null; canWrite: boolean; showEmpty: boolean; onCount: (n: number) => void };
+  /** タブを移るたびに読み込みから始まらないよう、読んだ一覧を親に預ける */
+  cache?: { current: { clientId: string; rows: ReceiptData[] } | null };
 }) {
   const { id } = useParams<{ id: string }>();
 
@@ -268,7 +276,7 @@ export function ReceiptsPageContent({
   const payLabel = isIssued ? "入金方法" : "支払方法";
 
   // Fetch real data
-  const { data: dbReceipts, refetch } = useData(
+  const { data: dbReceipts, refetch } = useData<ReceiptData[] | null>(
     () =>
       getReceipts(id).then((recs) =>
         recs.map((r) => {
@@ -353,8 +361,11 @@ export function ReceiptsPageContent({
           };
         })
       ),
-    null
+    cache?.current?.clientId === id ? cache.current.rows : null
   );
+  useEffect(() => {
+    if (cache && dbReceipts) cache.current = { clientId: id, rows: dbReceipts };
+  }, [cache, dbReceipts, id]);
 
   // null = まだ取得前（ローディング中）
   const receiptsLoading = dbReceipts === null;
@@ -708,6 +719,16 @@ export function ReceiptsPageContent({
       (!onlyDocTypes || (r.documentType != null && onlyDocTypes.includes(r.documentType)))
   );
 
+  // 要確認の証憑（このタブに無いものも含めた全部。件数の数え方は getReviewCountsByClient と同じ）
+  const reviewReasonsOf = (r: ReceiptData) => getReviewReasons(r, r.direction !== "issued");
+  const reviewReceipts = review
+    ? receipts.filter((r) => r.status !== "uploaded" && r.status !== "processing" && reviewReasonsOf(r).length > 0).sort((a, b) => a.date.localeCompare(b.date))
+    : [];
+  const onReviewCount = review?.onCount;
+  useEffect(() => {
+    if (!receiptsLoading) onReviewCount?.(reviewReceipts.length);
+  }, [receiptsLoading, reviewReceipts.length, onReviewCount]);
+
   // 書類種別ごとの件数（フォルダ・方向フィルター適用前の全件から集計）
   const docTypeCounts = classifiedReceipts.reduce<Record<string, number>>((acc, r) => {
     const key = r.documentType ?? "unknown";
@@ -797,6 +818,27 @@ export function ReceiptsPageContent({
 
   return (
     <>
+      {review?.slot &&
+        !receiptsLoading &&
+        createPortal(
+          <ReviewList
+            clientId={id}
+            canWrite={review.canWrite}
+            showEmpty={review.showEmpty}
+            items={reviewReceipts.map((r) => ({
+              id: r.id,
+              vendor: r.vendor,
+              date: r.date,
+              amount: r.amount,
+              typeLabel: `${r.documentType && r.documentType !== "other" ? documentTypeConfig[r.documentType].label : "書類"}（${r.direction === "issued" ? "発行" : "受領"}）`,
+              reasons: reviewReasonsOf(r),
+              hasJournal: r.journal !== null,
+            }))}
+            onOpen={setSelectedReceipt}
+            onApproved={refetch}
+          />,
+          review.slot
+        )}
       {/* Page Header */}
       {!hideHeader && (
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
@@ -1533,7 +1575,7 @@ export function ReceiptsPageContent({
 
               {/* 要確認: インボイス形式・OCR読取品質などを横断チェック */}
               {(() => {
-                const reasons = getReviewReasons(selectedData, showInvoiceCheck);
+                const reasons = getReviewReasons(selectedData, selectedData.direction !== "issued");
                 if (reasons.length === 0) return null;
                 return (
                   <div className="rounded-lg border border-destructive bg-destructive/10 p-3">

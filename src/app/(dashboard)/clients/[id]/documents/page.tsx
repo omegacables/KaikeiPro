@@ -3,7 +3,7 @@
 import { AiInbox } from "@/components/ai-inbox/ai-inbox";
 import { pushInboxHandoff } from "@/lib/inbox-handoff";
 import { useClientRole } from "@/lib/use-client-role";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { useDisplayMode } from "@/lib/simple/display-mode";
 import { simplePageTitle } from "@/lib/simple/menu";
@@ -15,7 +15,10 @@ import {
   ClipboardList,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ReceiptsPageContent } from "../receipts/content";
+import { ReceiptsPageContent, type ReceiptData } from "../receipts/content";
+import { useAuth } from "@/components/providers/auth-provider";
+import { noteReviewCount } from "@/lib/review-count";
+import { noteSimpleReceipts } from "@/lib/simple/use-simple-work";
 import { InvoicesPageContent } from "../invoices/content";
 import { runFullRaqtoSync, type RaqtoSyncResult } from "@/actions/raqto-sync";
 import { Button } from "@/components/ui/button";
@@ -64,6 +67,23 @@ export default function DocumentsPage() {
   }, [tabParam]);
   // アップロード完了時にインクリメントし、タブ内容を再マウントして一覧を再取得させる
   const [refreshKey, setRefreshKey] = useState(0);
+
+  // 顧問先の人には、いちばん上に「確かめる書類」をまとめて出す（左のメニューの赤い数字と同じもの）。
+  // かんたん画面の「銀行・カード明細」は別の作業なので出さない
+  const { user } = useAuth();
+  const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null);
+  const receiptsCache = useRef<{ clientId: string; rows: ReceiptData[] } | null>(null);
+  const onCount = useCallback(
+    (n: number) => {
+      noteReviewCount(id, n);
+      noteSimpleReceipts(id, n);
+    },
+    [id]
+  );
+  const review =
+    user?.role === "client"
+      ? { slot: simple && activeTab === "statements" ? null : reviewSlot, canWrite: clientRole?.canWrite ?? false, showEmpty: simple, onCount }
+      : undefined;
 
   // Raqto受発注からの証憑取込
   const [raqtoSyncing, setRaqtoSyncing] = useState(false);
@@ -128,6 +148,8 @@ export default function DocumentsPage() {
         </div>
       )}
 
+      <div ref={setReviewSlot} />
+
       {/* 仕訳入力と同じ「AIで取り込む」の箱。何を入れても、AIが種類を見分けて処理する。
           通帳・カード明細・表の仕訳の候補は、仕訳入力の画面に預けてそこで確かめる */}
       <div className="mb-6">
@@ -183,6 +205,8 @@ export default function DocumentsPage() {
               lockedDirection="issued"
               excludeDocTypes={["statement", ...ORDER_DOC_TYPES]}
               refreshToken={refreshKey}
+              review={review}
+              cache={receiptsCache}
             />
           </section>
         </div>
@@ -202,6 +226,8 @@ export default function DocumentsPage() {
               lockedDirection="received"
               excludeDocTypes={["statement", ...ORDER_DOC_TYPES]}
               refreshToken={refreshKey}
+              review={review}
+              cache={receiptsCache}
             />
           </section>
         </div>
@@ -213,6 +239,8 @@ export default function DocumentsPage() {
           hideHeader
           onlyDocTypes={[...ORDER_DOC_TYPES]}
           refreshToken={refreshKey}
+          review={review}
+          cache={receiptsCache}
         />
       )}
 
@@ -223,6 +251,8 @@ export default function DocumentsPage() {
           lockedDocType="statement"
           hideProcessingSection
           refreshToken={refreshKey}
+          review={review}
+          cache={receiptsCache}
         />
       )}
     </>

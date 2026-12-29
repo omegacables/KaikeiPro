@@ -5,6 +5,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { CalendarCheck, CalendarClock, CreditCard, FileCheck, House, MonitorCog, NotebookPen, Settings, Star, type LucideIcon } from "lucide-react";
+import { CountBadge } from "@/components/ui/count-badge";
 import { cn } from "@/lib/utils";
 import { SIMPLE_MENU, activeSimpleMenu, simpleHref, type SimpleMenuItem, type SimpleMenuKey } from "@/lib/simple/menu";
 import { usePinnedMenus } from "@/lib/simple/display-mode";
@@ -47,12 +48,7 @@ export function SimpleNav({ clientId, userId, onNavigate }: { clientId: string; 
             {item.label}
             {item.note && !inPins && <span className="block text-ui-note font-normal text-sage">{item.note}</span>}
           </span>
-          {count > 0 && !inPins && (
-            <span className="min-w-6 shrink-0 rounded-full bg-cream px-2 text-center text-ui-note font-medium tabular-nums text-sidebar-bg">
-              {count > 999 ? "999+" : count}
-              <span className="sr-only">件</span>
-            </span>
-          )}
+          {!inPins && <CountBadge count={count} />}
         </Link>
         {item.pinnable && (
           <button

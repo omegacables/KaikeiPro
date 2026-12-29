@@ -44,6 +44,8 @@ import { loadClients } from "@/lib/client-cache";
 import { selectClient, useSelectedClient } from "@/lib/selected-client";
 import { useMobileNav } from "@/components/layout/mobile-nav";
 import { IconButton } from "@/components/ui/icon-button";
+import { CountBadge } from "@/components/ui/count-badge";
+import { useReviewCount } from "@/lib/review-count";
 
 type ClientOption = { id: string; name: string; entity_type?: "individual" | "corporation" | null };
 
@@ -135,7 +137,10 @@ function ClientNavAccordion({
   basePath,
   userId,
   entityType,
+  badges = {},
 }: {
+  /** 項目（href）ごとの残っている件数。赤い印で出す */
+  badges?: Record<string, number>;
   basePath: string;
   userId: string | null;
   entityType?: "individual" | "corporation" | null;
@@ -186,6 +191,8 @@ function ClientNavAccordion({
             >
               <group.icon className="size-4 shrink-0" />
               <span className="flex-1 text-left [word-break:auto-phrase]">{group.label}</span>
+              {/* 閉じているときも、中に残っている件数が分かるように */}
+              {!isOpen && <CountBadge count={group.items.reduce((n, i) => n + (badges[i.href] ?? 0), 0)} />}
               <ChevronDown
                 className={cn("size-4 shrink-0 transition-transform", isOpen && "rotate-180")}
               />
@@ -211,6 +218,7 @@ function ClientNavAccordion({
                       <item.icon className="size-4 shrink-0" />
                       {/* 折り返すときは語の切れ目で（「勘定科目内訳／明細書」のように途中で切らない） */}
                       <span className="[word-break:auto-phrase]">{item.label}</span>
+                      <CountBadge count={badges[item.href] ?? 0} className="ml-auto" />
                     </Link>
                   );
                 })}
@@ -231,6 +239,7 @@ export function Sidebar() {
   const isSuperAdmin = user?.role === "super_admin";
   const isClient = user?.role === "client";
   const { simple, pending } = useDisplayMode();
+  const reviewCount = useReviewCount(isClient && !simple && !pending ? user.clientId : null);
   useEffect(() => {
     if (user) rememberDisplayHint(simple);
   }, [user, simple]);
@@ -439,7 +448,7 @@ export function Sidebar() {
                       業務メニュー
                     </p>
                   </div>
-                  <ClientNavAccordion basePath={`/clients/${user.clientId}`} userId={user?.id ?? null} entityType={clients.find((c) => c.id === user.clientId)?.entity_type} />
+                  <ClientNavAccordion badges={{ "/documents": reviewCount }} basePath={`/clients/${user.clientId}`} userId={user?.id ?? null} entityType={clients.find((c) => c.id === user.clientId)?.entity_type} />
                 </>
               )}
             </>

@@ -9,7 +9,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { Check, CircleCheck, Loader2, Paperclip, Pencil } from "lucide-react";
 import { getPendingReviews, type PendingReviewEntry } from "@/actions/pending-reviews";
-import { confirmJournalEntry } from "@/actions/journals";
+import { approveEntry } from "@/actions/receipt-review";
+import { unwrap } from "@/lib/action-result";
 import { getAccounts } from "@/actions/accounts";
 import { getSubAccounts, type SubAccount } from "@/actions/sub-accounts";
 import { getReceipt } from "@/actions/receipts";
@@ -66,7 +67,7 @@ export default function CheckPage() {
     setBusy(e.journalEntryId);
     setErrors((prev) => ({ ...prev, [e.journalEntryId]: "" }));
     try {
-      await confirmJournalEntry(e.journalEntryId);
+      unwrap(await approveEntry(e.journalEntryId));
       setItems((prev) => prev?.filter((x) => x.journalEntryId !== e.journalEntryId) ?? null);
       setDone((n) => n + 1);
       refreshSimpleWork(id);
