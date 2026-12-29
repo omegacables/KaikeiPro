@@ -93,17 +93,17 @@ export async function runReceipt(
 }
 
 /** 途中で止まっていた写真・PDFを、種類の見分けからやり直す */
-export async function runStuckDocument(receiptId: string, fileName: string, onProgress: Progress): Promise<{ confirmed: number; review: number; other: number }> {
+export async function runStuckDocument(receiptId: string, fileName: string, onProgress: Progress): Promise<{ confirmed: number; review: number; waiting: number; other: number }> {
   const pending = unwrap(await listInboxPendingJournals(receiptId));
   if (pending.length === 0) {
     const t = unwrap(await triageInboxDocument(receiptId));
     if (t.kind === "statement") {
       const r = await runStatement(receiptId, true, onProgress);
-      return { confirmed: r.confirmed, review: r.review + r.held, other: r.duplicates };
+      return { confirmed: r.confirmed, review: r.review + r.held, waiting: 0, other: r.duplicates };
     }
     if (t.kind === "payroll" || t.kind === "other") {
       unwrap(await settleInboxNonTransaction(receiptId, true));
-      return { confirmed: 0, review: 0, other: 1 };
+      return { confirmed: 0, review: 0, waiting: 0, other: 1 };
     }
     const results = await runReceipt(receiptId, fileName, { expectedCount: t.count }, onProgress);
     return tally(results);
@@ -114,5 +114,6 @@ export async function runStuckDocument(receiptId: string, fileName: string, onPr
 function tally(results: InboxReceiptResult[]) {
   const review = results.filter((r) => r.itemId).length;
   const confirmed = results.filter((r) => r.journalEntryId && !r.itemId).length;
-  return { confirmed, review, other: results.length - review - confirmed };
+  const waiting = results.filter((r) => r.waiting && !r.itemId).length;
+  return { confirmed, review, waiting, other: results.length - review - confirmed - waiting };
 }

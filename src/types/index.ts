@@ -178,6 +178,12 @@ export interface OcrResult {
   confidence: number;
   // 支払い方法の自動判別
   payment_method?: "cash" | "card" | "e_money" | "bank_transfer" | null;
+  /** 支払方法の根拠として、書類に印字されていた文字（例: 「VISA ****1234」「お預り」） */
+  payment_evidence?: string;
+  /** 支払方法をどこで知ったか: printed=書類に書いてある / user=人が教えた / taught=同じ相手について前に教わった / statement=明細 */
+  payment_source?: "printed" | "user" | "taught" | "statement";
+  /** 支払方法が分からないので、仕訳を作らずに通帳・カードの明細を待っている（src/lib/payment-method.ts） */
+  payment_wait?: boolean;
   // 多通貨対応
   currency?: string; // "JPY", "USD", "EUR" etc.
   original_amount?: number; // 原通貨の金額

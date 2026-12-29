@@ -149,6 +149,8 @@ export type ReviewOcr = {
   count_check?: { seen: number; read: number };
   /** 写真の中の何件目か */
   photo_index?: number;
+  /** 支払方法が書かれていないので、通帳・カードの明細を待っている（仕訳はまだ作らない） */
+  payment_wait?: boolean;
 };
 
 export type ReviewJournal = {
@@ -284,6 +286,8 @@ export function reviewQuestionFor(p: {
       options: [],
     };
   }
+  // 明細を待っている書類は、聞くことが無い（明細が届けば自動で片づく）
+  if (!p.journal && o.payment_wait) return null;
   if (!p.journal) {
     const label = DOC_LABELS[o.document_type ?? ""] ?? "書類";
     return {

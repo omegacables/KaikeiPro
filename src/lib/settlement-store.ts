@@ -278,7 +278,7 @@ export async function loadSettlementData(db: Db, clientId: string, range?: { fro
 export const samePayeeByName = (m: MoneyItem, d: DocItem): true | null => (m.partnerId && m.partnerId === d.partnerId ? true : sameName(m.text, d.names));
 
 /** 通帳のカタカナと書類の漢字など、文字ではくらべられない名前が同じ相手かをAIに確かめる。分からないものは false */
-async function judgeSamePayee(pairs: { m: MoneyItem; d: DocItem }[]): Promise<boolean[]> {
+export async function judgeSamePayee(pairs: { m: Pick<MoneyItem, "text">; d: Pick<DocItem, "names"> }[]): Promise<boolean[]> {
   if (pairs.length === 0) return [];
   const list = pairs.map((p, i) => `${i}: 明細「${p.m.text}」 ／ 書類「${p.d.names.join("」「")}」`).join("\n");
   const prompt = `通帳・カードの明細に書かれた相手の名前と、請求書・領収書の発行元（または宛先）の名前が、同じ会社・同じ人かを1組ずつ判断してください。
@@ -354,6 +354,11 @@ export async function autoSettle(db: Db, clientId: string, ids: string[], userId
       } catch (e) {
         console.error("[settlement] 自動の消込に失敗:", e);
       }
+    }
+    // 明細が届いたら、支払方法が分からずに待っていた書類も片づける（waiting-receipts はこのファイルを使うので、ここで読み込む）
+    if (data.moneys.some((m) => m.kind === "entry" && isNew.has(m.id))) {
+      const { settleWaitingReceipts } = await import("@/lib/waiting-receipts");
+      out.push(...(await settleWaitingReceipts(db, clientId)));
     }
   } catch (e) {
     console.error("[settlement] 自動の消込に失敗:", e);

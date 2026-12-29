@@ -6,6 +6,7 @@ import { JournalLink, currentPathWithQuery } from "@/components/journal/journal-
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ReviewList } from "@/components/receipts/review-list";
+import { BulkPayment, PaymentField, WaitingList } from "@/components/receipts/payment-method";
 import { IconButton } from "@/components/ui/icon-button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { useParams, useRouter } from "next/navigation";
@@ -108,6 +109,8 @@ export interface ReceiptData {
   amount: number;
   /** 記録が無いときは null（「現金」とは決めつけない） */
   paymentMethod: PaymentMethod | null;
+  /** 支払方法が書かれていないので、通帳・カードの明細を待っている（仕訳はまだ無い） */
+  paymentWait: boolean;
   status: ReceiptStatus;
   direction: "issued" | "received";
   category?: string;
@@ -303,6 +306,7 @@ export function ReceiptsPageContent({
             statement_subtype?: "bank" | "card" | "other";
             statement_issuer?: string;
             possible_duplicate?: boolean;
+            payment_wait?: boolean;
             box?: [number, number, number, number];
             photo_index?: number;
             photo_count?: number;
@@ -314,6 +318,7 @@ export function ReceiptsPageContent({
             date: ocr?.date ?? ocr?.issued_date ?? r.statement?.to ?? r.uploaded_at.split("T")[0],
             amount: ocr?.amount_total ?? ocr?.total_amount ?? 0,
             paymentMethod: (r.payment_method ?? null) as PaymentMethod | null,
+            paymentWait: ocr?.payment_wait === true && !r.journal_ref,
             status: r.status as ReceiptStatus,
             direction: ((r as { direction?: "issued" | "received" }).direction ?? "received"),
             category: undefined as string | undefined,
@@ -724,6 +729,8 @@ export function ReceiptsPageContent({
   const reviewReceipts = review
     ? receipts.filter((r) => r.status !== "uploaded" && r.status !== "processing" && reviewReasonsOf(r).length > 0).sort((a, b) => a.date.localeCompare(b.date))
     : [];
+  const typeLabelOf = (r: ReceiptData) => `${r.documentType && r.documentType !== "other" ? documentTypeConfig[r.documentType].label : "書類"}（${r.direction === "issued" ? "発行" : "受領"}）`;
+  const waitingReceipts = review ? receipts.filter((r) => r.paymentWait).sort((a, b) => a.date.localeCompare(b.date)) : [];
   const onReviewCount = review?.onCount;
   useEffect(() => {
     if (!receiptsLoading) onReviewCount?.(reviewReceipts.length);
@@ -821,7 +828,8 @@ export function ReceiptsPageContent({
       {review?.slot &&
         !receiptsLoading &&
         createPortal(
-          <ReviewList
+          <>
+            <ReviewList
             clientId={id}
             canWrite={review.canWrite}
             showEmpty={review.showEmpty}
@@ -830,13 +838,22 @@ export function ReceiptsPageContent({
               vendor: r.vendor,
               date: r.date,
               amount: r.amount,
-              typeLabel: `${r.documentType && r.documentType !== "other" ? documentTypeConfig[r.documentType].label : "書類"}（${r.direction === "issued" ? "発行" : "受領"}）`,
+              typeLabel: typeLabelOf(r),
               reasons: reviewReasonsOf(r),
               hasJournal: r.journal !== null,
             }))}
             onOpen={setSelectedReceipt}
             onApproved={refetch}
-          />,
+          />
+          <WaitingList
+            clientId={id}
+            canWrite={review.canWrite}
+            items={waitingReceipts.map((r) => ({ id: r.id, vendor: r.vendor, date: r.date, amount: r.amount, typeLabel: typeLabelOf(r) }))}
+            onOpen={setSelectedReceipt}
+            onChanged={refetch}
+          />
+          {review.canWrite && receipts.length > 0 && <BulkPayment clientId={id} onOpen={setSelectedReceipt} onChanged={refetch} />}
+          </>,
           review.slot
         )}
       {/* Page Header */}
@@ -1849,12 +1866,16 @@ export function ReceiptsPageContent({
                       </div>
                     )
                   )}
-                  <div>
-                    <span className="text-xs text-muted-foreground">{payLabel}</span>
-                    <p className="text-sm text-foreground">
-                      {((selectedData.paymentMethod && paymentMethodConfig[selectedData.paymentMethod]) || defaultPaymentConfig).label}
-                    </p>
-                  </div>
+                  {review?.canWrite && selectedData.documentType !== "statement" ? (
+                    <PaymentField key={selectedData.id} clientId={id} receiptId={selectedData.id} label={payLabel} value={selectedData.paymentMethod} onChanged={refetch} />
+                  ) : (
+                    <div>
+                      <span className="text-xs text-muted-foreground">{payLabel}</span>
+                      <p className="text-sm text-foreground">
+                        {((selectedData.paymentMethod && paymentMethodConfig[selectedData.paymentMethod]) || defaultPaymentConfig).label}
+                      </p>
+                    </div>
+                  )}
                   {selectedData.category && (
                     <div>
                       <span className="text-xs text-muted-foreground">勘定科目</span>
