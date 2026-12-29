@@ -575,7 +575,8 @@ export async function listAutoTargets(clientId: string): Promise<AutoTargets> {
   );
   const withLines = new Set(lines.map((l) => l.receipt_id));
   const waiting = new Set(lines.filter((l) => l.status === "pending" && !(l.raw_data as RawLine | null)?.auto_note).map((l) => l.receipt_id));
-  const readable = (r: R) => !r.image_path.startsWith("raqto://") && !r.image_path.startsWith("receipts/");
+  // 銀行APIで届いた明細書は、画像は無いが行はもう入っている
+  const readable = (r: R) => r.ocr_result?.source === "bank_api" || (!r.image_path.startsWith("raqto://") && !r.image_path.startsWith("receipts/"));
   const name = (r: R) => r.original_filename ?? "名前のないファイル";
   // いま読み取っている途中のものに手を出さない（10分たっても終わっていなければ止まっている）
   const stuck = (r: R) => Date.now() - new Date(r.uploaded_at).getTime() > 10 * 60 * 1000;
@@ -584,7 +585,7 @@ export async function listAutoTargets(clientId: string): Promise<AutoTargets> {
   const photos = new Set<string>();
   return {
     statements: receipts
-      .filter((r) => readable(r) && r.document_type === "statement" && (waiting.has(r.id) || (!withLines.has(r.id) && stuck(r))))
+      .filter((r) => readable(r) && r.document_type === "statement" && (waiting.has(r.id) || (!withLines.has(r.id) && stuck(r) && r.ocr_result?.source !== "bank_api")))
       .map((r) => ({ id: r.id, name: name(r), hasLines: withLines.has(r.id) })),
     receipts: receipts
       .filter((r) => readable(r) && r.document_type !== "statement" && !sentByApi(r) && stuck(r) && (r.status === "uploaded" || r.status === "processing" || r.ocr_result?.journal_pending === true))

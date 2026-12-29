@@ -2,7 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 
 // /api/v1 は外部連携の受け口。ログインの代わりに APIキー（Authorization: Bearer）で確かめる
-const PUBLIC_ROUTES = ["/auth/login", "/auth/signup", "/auth/callback", "/api/version", "/api/v1/"];
+// /api/cron は決まった時刻に動く処理。CRON_SECRET で確かめる
+const PUBLIC_ROUTES = ["/auth/login", "/auth/signup", "/auth/callback", "/api/version", "/api/v1/", "/api/cron/"];
 
 function isPublicRoute(pathname: string) {
   if (PUBLIC_ROUTES.some((r) => pathname.startsWith(r))) return true;

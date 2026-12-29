@@ -1,6 +1,7 @@
 "use client";
 
 import { AiInbox } from "@/components/ai-inbox/ai-inbox";
+import { BankLinkPanel } from "@/components/bank-link/bank-link-panel";
 import { pushInboxHandoff } from "@/lib/inbox-handoff";
 import { useClientRole } from "@/lib/use-client-role";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -245,6 +246,7 @@ export default function DocumentsPage() {
       )}
 
       {/* ===== 明細書 ===== */}
+      {activeTab === "statements" && <BankLinkPanel clientId={id} canWrite={clientRole?.canWrite ?? false} onChanged={() => setRefreshKey((k) => k + 1)} />}
       {activeTab === "statements" && (
         <ReceiptsPageContent
           hideHeader

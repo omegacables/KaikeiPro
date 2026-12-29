@@ -2022,6 +2022,57 @@ export interface Database {
         };
         Relationships: [];
       };
+      bank_connections: {
+        Row: {
+          id: string;
+          client_id: string;
+          provider: "gmo_aozora";
+          access_token_enc: string;
+          refresh_token_enc: string | null;
+          expires_at: string;
+          accounts: Json;
+          start_date: string;
+          last_synced_at: string | null;
+          last_error: string | null;
+          needs_reauth: boolean;
+          sync_lock_until: string | null;
+          connected_by: string;
+          connected_at: string;
+        };
+        Insert: {
+          id?: string;
+          client_id: string;
+          provider: "gmo_aozora";
+          access_token_enc: string;
+          refresh_token_enc?: string | null;
+          expires_at: string;
+          accounts?: Json;
+          start_date: string;
+          last_synced_at?: string | null;
+          last_error?: string | null;
+          needs_reauth?: boolean;
+          sync_lock_until?: string | null;
+          connected_by: string;
+          connected_at?: string;
+        };
+        Update: {
+          id?: string;
+          client_id?: string;
+          provider?: "gmo_aozora";
+          access_token_enc?: string;
+          refresh_token_enc?: string | null;
+          expires_at?: string;
+          accounts?: Json;
+          start_date?: string;
+          last_synced_at?: string | null;
+          last_error?: string | null;
+          needs_reauth?: boolean;
+          sync_lock_until?: string | null;
+          connected_by?: string;
+          connected_at?: string;
+        };
+        Relationships: [];
+      };
       ai_usage_limits: {
         Row: {
           client_id: string;

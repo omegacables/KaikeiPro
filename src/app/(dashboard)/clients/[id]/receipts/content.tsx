@@ -1620,6 +1620,7 @@ export function ReceiptsPageContent({
                 <StatementLinesSection
                   receiptId={selectedData.id}
                   subtype={selectedData.statementSubtype}
+                  hasFile={!!selectedData.imagePath && !selectedData.imagePath.startsWith("receipts/")}
                   onChanged={refetch}
                 />
               )}
@@ -2195,10 +2196,13 @@ const lineReviewStatus = { label: "要確認", variant: "warning" } as const;
 function StatementLinesSection({
   receiptId,
   subtype,
+  hasFile,
   onChanged,
 }: {
   receiptId: string;
   subtype?: "bank" | "card" | "other";
+  /** 読み取り直せる写真・PDFがあるか（銀行との連携で届いた明細には無い） */
+  hasFile: boolean;
   onChanged?: () => void;
 }) {
   const [lines, setLines] = useState<StatementLine[] | null>(null);
@@ -2296,7 +2300,7 @@ function StatementLinesSection({
           <FileSpreadsheet className="size-4 text-primary" />
           明細から取引を抽出・仕訳化
         </h4>
-        {lines !== null && lines.length > 0 && (
+        {hasFile && lines !== null && lines.length > 0 && (
           <button
             onClick={handleExtract}
             disabled={extracting}
