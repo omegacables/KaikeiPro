@@ -155,7 +155,7 @@ const PENDING_KINDS: {
   label: string;
   why: string;
   count: (w: PendingWork) => number;
-  href: (clientId: string) => string;
+  href: (clientId: string, isFirm: boolean) => string;
 }[] = [
   {
     key: "journals",
@@ -170,8 +170,8 @@ const PENDING_KINDS: {
     label: "未仕訳の銀行・カード明細",
     why: "取り込んだまま仕訳になっていません",
     count: (w) => w.pendingStatementLines,
-    // 明細行は証憑管理の画面で扱う（専用ページは無い）
-    href: (id) => `/clients/${id}/receipts`,
+    // 顧問先の人には、証憑管理の明細書のいちばん上に、確かめる明細の一覧がある
+    href: (id, isFirm) => (isFirm ? `/clients/${id}/receipts` : `/clients/${id}/documents?tab=statements`),
   },
   {
     key: "assets",
@@ -377,7 +377,7 @@ function ProDashboard() {
                         .map((w) => (
                           <Link
                             key={w.client_id}
-                            href={kind.href(w.client_id)}
+                            href={kind.href(w.client_id, isFirm)}
                             className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded hover:bg-muted/30 transition-colors"
                           >
                             <span className="text-xs text-foreground truncate">{w.client_name}</span>

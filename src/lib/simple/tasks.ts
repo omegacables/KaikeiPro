@@ -37,7 +37,7 @@ export const TAX_SOON_DAYS = 14;
 const KINDS: { key: Exclude<keyof SimpleWork, "tax">; title: string; note: string; path: string }[] = [
   { key: "unread", title: "取り込んだ書類を処理する", note: "「まとめて自動処理する」を押すとAIが記録にします", path: "/journals" },
   { key: "reviewJournals", title: "要確認の記録を片づける", note: "確かめるまで決算書に入りません", path: "/check" },
-  { key: "statementLines", title: "銀行・カード明細を記録にする", note: "取り込んだまま、まだ記録になっていません", path: "/documents?tab=statements" },
+  { key: "statementLines", title: "銀行・カード明細を確かめる", note: "まだ記録になっていないか、帳簿と突き合わせていません", path: "/documents?tab=statements" },
   { key: "receipts", title: "証拠書類を確かめる", note: "読み取った内容に、確かめたい所があります", path: "/documents?tab=received" },
   { key: "overdueInvoices", title: "入金が遅れている請求書を確かめる", note: "入金の期限を過ぎています", path: "/documents?tab=issued" },
   { key: "assets", title: "高い買い物を資産に登録する", note: "10万円以上の買い物をAIが見つけました", path: "/assets" },

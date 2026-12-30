@@ -245,8 +245,12 @@ export async function deleteReceipts(ids: string[]): Promise<void> {
 
   // 明細書（通帳・カード明細）は、行ごとに仕訳とつながっている。AIが自動で作った仕訳は明細書と一緒に消す
   // （人が確かめて登録した仕訳は残す。締めた仕訳にも触らない）
-  const { data: stmtLines } = await admin.from("statement_lines").select("id, journal_entry_id").in("receipt_id", ids);
-  const stmtEntryIds = (stmtLines ?? []).map((l) => l.journal_entry_id).filter((x): x is string => !!x);
+  const { data: stmtLines } = await admin.from("statement_lines").select("id, journal_entry_id, raw_data").in("receipt_id", ids);
+  // 先に帳簿にあった仕訳と行をつないだだけのもの（statement-review.ts）は、明細書が作った仕訳ではないので消さない
+  const stmtEntryIds = (stmtLines ?? [])
+    .filter((l) => (l.raw_data as { linked_existing?: string } | null)?.linked_existing !== l.journal_entry_id)
+    .map((l) => l.journal_entry_id)
+    .filter((x): x is string => !!x);
   if (stmtEntryIds.length > 0) {
     const { data: auto } = await admin
       .from("journal_entries")

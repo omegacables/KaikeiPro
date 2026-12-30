@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import { ReceiptsPageContent, type ReceiptData } from "../receipts/content";
 import { useAuth } from "@/components/providers/auth-provider";
 import { noteReviewCount } from "@/lib/review-count";
-import { noteSimpleReceipts } from "@/lib/simple/use-simple-work";
+import { noteSimpleReceipts, noteSimpleStatementLines } from "@/lib/simple/use-simple-work";
 import { InvoicesPageContent } from "../invoices/content";
 import { runFullRaqtoSync, type RaqtoSyncResult } from "@/actions/raqto-sync";
 import { Button } from "@/components/ui/button";
@@ -70,7 +70,7 @@ export default function DocumentsPage() {
   const [refreshKey, setRefreshKey] = useState(0);
 
   // 顧問先の人には、いちばん上に「確かめる書類」をまとめて出す（左のメニューの赤い数字と同じもの）。
-  // かんたん画面の「銀行・カード明細」は別の作業なので出さない
+  // 「明細書」のタブには「確かめる明細」も出す。かんたん画面の「銀行・カード明細」は別の作業なので、明細だけにする
   const { user } = useAuth();
   const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null);
   const receiptsCache = useRef<{ clientId: string; rows: ReceiptData[] } | null>(null);
@@ -81,9 +81,10 @@ export default function DocumentsPage() {
     },
     [id]
   );
+  const onLineCount = useCallback((n: number) => noteSimpleStatementLines(id, n), [id]);
   const review =
     user?.role === "client"
-      ? { slot: simple && activeTab === "statements" ? null : reviewSlot, canWrite: clientRole?.canWrite ?? false, showEmpty: simple, onCount }
+      ? { slot: reviewSlot, canWrite: clientRole?.canWrite ?? false, showEmpty: simple, onCount, statements: { only: simple, simple, onCount: onLineCount } }
       : undefined;
 
   // Raqto受発注からの証憑取込
@@ -119,7 +120,9 @@ export default function DocumentsPage() {
             {simple ? simplePageTitle("documents", activeTab) : "証憑管理"}
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
-            領収書・請求書を「発行（自社）／受領（取引先）」に分けて管理。発行タブから請求書を新規作成・発行できます。
+            {simple && activeTab === "statements"
+              ? "銀行やカードの明細を取り込み、帳簿に入っているかを確かめます。"
+              : "領収書・請求書を「発行（自社）／受領（取引先）」に分けて管理。発行タブから請求書を新規作成・発行できます。"}
           </p>
         </div>
         <Button variant="outline" onClick={handleRaqtoSync} disabled={raqtoSyncing} className="shrink-0">

@@ -76,6 +76,12 @@ export function noteSimpleReceipts(clientId: string, count: number) {
   set({ ...state, work: { ...state.work, receipts: count } });
 }
 
+/** 明細のページで分かった、記録になっていない明細の件数を、すぐ左のメニューに出す */
+export function noteSimpleStatementLines(clientId: string, count: number) {
+  if (state.clientId !== clientId || !state.work || state.work.statementLines === count) return;
+  set({ ...state, work: { ...state.work, statementLines: count } });
+}
+
 export function useSimpleWork(clientId: string | null): State {
   const pathname = usePathname();
   const current = useSyncExternalStore(

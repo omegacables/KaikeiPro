@@ -49,7 +49,7 @@ export default function MonthEndPage() {
             <StepList
               steps={[
                 { key: "u", title: "取り込んだ書類を処理する", note: left(work.unread, "まだ読み取っていません"), href: c("/journals"), done: work.unread === 0 },
-                { key: "s", title: "銀行・カード明細を記録にする", note: left(work.statementLines, "まだ記録になっていません"), href: c("/documents?tab=statements"), done: work.statementLines === 0 },
+                { key: "s", title: "銀行・カード明細を確かめる", note: left(work.statementLines, "まだ片づいていません"), href: c("/documents?tab=statements"), done: work.statementLines === 0 },
                 { key: "r", title: "証拠書類を確かめる", note: left(work.receipts, "確かめたい所があります"), href: c("/documents?tab=received"), done: work.receipts === 0 },
                 { key: "j", title: "要確認の記録を片づける", note: left(work.reviewJournals, "確かめるまで収支に入りません"), href: c("/check"), done: work.reviewJournals === 0 },
                 { key: "i", title: "入金が遅れている請求書を確かめる", note: left(work.overdueInvoices, "入金の期限を過ぎています"), href: c("/documents?tab=issued"), done: work.overdueInvoices === 0 },

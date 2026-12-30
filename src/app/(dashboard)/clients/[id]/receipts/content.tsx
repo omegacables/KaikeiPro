@@ -6,6 +6,7 @@ import { JournalLink, currentPathWithQuery } from "@/components/journal/journal-
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ReviewList } from "@/components/receipts/review-list";
+import { StatementReviewList } from "@/components/receipts/statement-review-list";
 import { BulkPayment, PaymentField, WaitingList } from "@/components/receipts/payment-method";
 import { IconButton } from "@/components/ui/icon-button";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -264,7 +265,14 @@ export function ReceiptsPageContent({
   // 親側でアップロード完了時などにインクリメントすると一覧を再取得する（状態は保持）
   refreshToken?: number;
   /** 画面のいちばん上に「確かめる書類」を出すとき: 出す場所と、件数の知らせ先（タブに関係なく全部の証憑から出す） */
-  review?: { slot: HTMLElement | null; canWrite: boolean; showEmpty: boolean; onCount: (n: number) => void };
+  review?: {
+    slot: HTMLElement | null;
+    canWrite: boolean;
+    showEmpty: boolean;
+    onCount: (n: number) => void;
+    /** 「明細書」タブで、記録になっていない明細の一覧も出すとき。only: 明細だけにする（かんたん画面では、書類は別のページ） */
+    statements: { only: boolean; simple: boolean; onCount: (n: number) => void };
+  };
   /** タブを移るたびに読み込みから始まらないよう、読んだ一覧を親に預ける */
   cache?: { current: { clientId: string; rows: ReceiptData[] } | null };
 }) {
@@ -394,6 +402,8 @@ export function ReceiptsPageContent({
 
   // Detail / status change / delete
   const [selectedReceipt, setSelectedReceipt] = useState<string | null>(null);
+  // 明細書の中で行を仕訳にしたとき、上の「確かめる明細」も読み直す
+  const [lineToken, setLineToken] = useState(0);
   const router = useRouter();
   // 一覧で選んだとき: 仕訳があれば仕訳帳でその仕訳を開く。まだ無ければ詳細（AI読み取り・仕訳の作成）を開く。
   // 画像だけ見たいときは目のボタン、または仕訳の詳細の「証憑」ボタンから
@@ -829,6 +839,20 @@ export function ReceiptsPageContent({
         !receiptsLoading &&
         createPortal(
           <>
+          {lockedDocType === "statement" && (
+            <StatementReviewList
+              key={id}
+              clientId={id}
+              canWrite={review.canWrite}
+              simple={review.statements.simple}
+              token={`${refreshToken ?? 0}:${lineToken}`}
+              onOpen={setSelectedReceipt}
+              onChanged={refetch}
+              onCount={review.statements.onCount}
+            />
+          )}
+          {!(lockedDocType === "statement" && review.statements.only) && (
+          <>
             <ReviewList
             clientId={id}
             canWrite={review.canWrite}
@@ -853,6 +877,8 @@ export function ReceiptsPageContent({
             onChanged={refetch}
           />
           {review.canWrite && receipts.length > 0 && <BulkPayment clientId={id} onOpen={setSelectedReceipt} onChanged={refetch} />}
+          </>
+          )}
           </>,
           review.slot
         )}
@@ -1621,7 +1647,10 @@ export function ReceiptsPageContent({
                   receiptId={selectedData.id}
                   subtype={selectedData.statementSubtype}
                   hasFile={!!selectedData.imagePath && !selectedData.imagePath.startsWith("receipts/")}
-                  onChanged={refetch}
+                  onChanged={() => {
+                    refetch();
+                    setLineToken((n) => n + 1);
+                  }}
                 />
               )}
 
@@ -2286,6 +2315,7 @@ function StatementLinesSection({
     try {
       await setStatementLineStatus(id, ignore ? "ignored" : "pending");
       load();
+      onChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "更新に失敗しました");
     }

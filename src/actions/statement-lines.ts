@@ -9,7 +9,8 @@ import { resolveClientIdForRecord, assertClientAccess } from "@/lib/authz";
 import { fetchAllRows } from "@/lib/fetch-all";
 import { statementLinesToTable } from "@/lib/inbox";
 import { decideStatementRow } from "@/lib/auto-approve";
-import { compareLines, isCutOffCopy, payeeKey, summarizeStatement, statementState, type LineIdentity, type SummaryLine } from "@/lib/statement-lines";
+import { compareLines, isCutOffCopy, payeeKey, type LineIdentity } from "@/lib/statement-lines";
+import { refreshStatementStatus as refreshStatus } from "@/lib/statement-status";
 import { analyzeBankCsv, type BankCsvSuggestion } from "./bank-csv-ai";
 import { importJournalEntries, type JournalImportVoucher } from "./journals";
 import { autoSettle, linkBookedLine } from "@/lib/settlement-store";
@@ -291,17 +292,8 @@ const identityOf = (l: { line_date: string | null; amount: number; balance_after
   dateText: (l.raw_data as RawLine | null)?.date_text ?? null,
 });
 
-/** 行の処理が全部済んだら、明細書を「処理済み（仕訳済）」にする。残りや確かめる行があれば「要確認」 */
-async function refreshStatementStatus(receiptId: string): Promise<void> {
-  const admin = createAdminSupabaseClient();
-  const { data } = await admin.from("statement_lines").select("line_date, amount, status").eq("receipt_id", receiptId);
-  const state = statementState(summarizeStatement((data ?? []) as SummaryLine[]));
-  if (state === "none") return;
-  await admin
-    .from("receipts")
-    .update({ status: state === "done" ? "journalized" : "reviewed" })
-    .eq("id", receiptId);
-}
+/** 明細書の状態を、行の処理の進み具合に合わせる */
+const refreshStatementStatus = (receiptId: string) => refreshStatus(createAdminSupabaseClient(), receiptId);
 
 /**
  * 明細書の行を、人の確認なしで仕訳にする（1回に AUTO_BATCH 行まで。残りは remaining を見て続けて呼ぶ）。
