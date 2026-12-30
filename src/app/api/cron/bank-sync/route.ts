@@ -7,7 +7,7 @@ export const maxDuration = 300;
 
 const digest = (s: string) => createHash("sha256").update(s).digest();
 
-/** 毎朝6時台（日本時間）に銀行の明細を取り込む。時刻は vercel.json。Vercel が Authorization に CRON_SECRET を付けて呼ぶ */
+/** 毎朝7時台（日本時間）に銀行の明細を取り込む。時刻は vercel.json。Vercel が Authorization に CRON_SECRET を付けて呼ぶ */
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
   if (!secret || !timingSafeEqual(digest(request.headers.get("authorization") ?? ""), digest(`Bearer ${secret}`))) {

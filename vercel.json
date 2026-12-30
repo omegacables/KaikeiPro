@@ -1,4 +1,4 @@
 {
   "regions": ["hnd1"],
-  "crons": [{ "path": "/api/cron/bank-sync", "schedule": "0 21 * * *" }]
+  "crons": [{ "path": "/api/cron/bank-sync", "schedule": "30 22 * * *" }]
 }
